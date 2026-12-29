@@ -1,0 +1,31 @@
+@import "tailwindcss";
+
+/*
+ * Thème clair : l'interface est écrite avec la palette « zinc » (sombre par défaut).
+ * En clair, on inverse cette palette ; les couleurs d'accent restent identiques.
+ */
+:root[data-theme='light'] {
+  color-scheme: light;
+  --color-zinc-50: #09090b;
+  --color-zinc-100: #18181b;
+  --color-zinc-200: #27272a;
+  --color-zinc-300: #3f3f46;
+  --color-zinc-400: #52525b;
+  --color-zinc-500: #71717a;
+  --color-zinc-600: #8b8b94;
+  --color-zinc-700: #d4d4d8;
+  --color-zinc-800: #e4e4e7;
+  --color-zinc-900: #f4f4f5;
+  --color-zinc-950: #ffffff;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+kbd {
+  font-family: inherit;
+  padding: 0 0.3em;
+  border: 1px solid var(--color-zinc-800);
+  border-radius: 4px;
+}

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Le front n'utilise que les événements et les commandes de l'application ; les plugins sont appelés depuis Rust.",
+  "windows": ["main", "mini"],
+  "permissions": ["core:event:default", "core:window:allow-start-dragging"]
+}

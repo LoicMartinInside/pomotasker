@@ -1,0 +1,55 @@
+# PomoTasker
+
+Minuteur Pomodoro relié à une liste de tâches, en application de bureau (Tauri 2, React, Rust). Cible principale : Windows ; Ubuntu est aussi pris en charge.
+
+## Développer
+
+Prérequis : Node 20+, Rust stable et les [dépendances système de Tauri](https://v2.tauri.app/start/prerequisites/).
+
+```bash
+npm install
+npm run app          # application en développement, rechargement à chaud
+npm test             # logique métier (TypeScript)
+npm run test:rust    # persistance (Rust)
+npm run app:build    # installateur : .exe (NSIS) sous Windows, .deb sous Linux
+```
+
+L'installateur se construit sur le système visé. Sous Windows, travaillez depuis une copie sur le disque Windows : `node_modules` et `target` ne se partagent pas avec WSL.
+
+Sous WSL, si l'application met plus de 20 s à s'afficher, le portail de bureau n'a pas accès à l'affichage :
+
+```bash
+systemctl --user import-environment DISPLAY WAYLAND_DISPLAY
+systemctl --user reset-failed
+```
+
+## Données
+
+`data.json` et `backups/` (une copie par jour, 14 conservées) se trouvent dans :
+
+- Windows : `%APPDATA%\fr.pomotasker.desktop`
+- Linux : `~/.local/share/fr.pomotasker.desktop`
+
+La version de développement utilise le sous-dossier `dev`. La variable `POMOTASKER_DATA_DIR` impose un autre emplacement.
+
+**Reprendre les données de la version web :** bouton « Restaurer une sauvegarde », puis choisir l'ancien `data.json`.
+
+## Architecture
+
+- `src/state.ts` : toute la logique métier (reducer pur). La fenêtre principale détient l'état.
+- `src/native.ts` : seul point de contact entre l'interface et Rust.
+- `src/components/MiniApp.tsx` : mini-fenêtre ; elle affiche l'état reçu et renvoie des actions.
+- `src-tauri/src/storage.rs` : lecture, écriture atomique, copies de sécurité.
+- `src-tauri/src/commands.rs` : commandes appelées par l'interface.
+- `src-tauri/src/lib.rs` : cycle de vie, horloge native, fermeture. `tray.rs` : zone de notification.
+
+L'horloge native envoie un signal chaque seconde quand un minuteur tourne, car les minuteries JavaScript sont ralenties dans une fenêtre masquée.
+
+## Non repris de la version web
+
+Détection d'absence et Google Agenda. Leurs champs restent dans le format de données pour ne rien perdre.
+
+## Limites connues
+
+- Sous Wayland, « toujours visible » et le raccourci système dépendent de l'environnement de bureau.
+- Sous Linux, le clic gauche sur l'icône de notification n'ouvre pas la fenêtre : passer par le menu.
