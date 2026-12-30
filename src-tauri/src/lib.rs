@@ -44,8 +44,9 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
-                        if let Some(command) = commands::shortcut_command(shortcut) {
-                            send_command(app, command);
+                        if let Some(command) = app.state::<commands::Shortcuts>().command(shortcut)
+                        {
+                            send_command(app, &command);
                         }
                     }
                 })
@@ -54,6 +55,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .manage(Runtime::default())
+        .manage(commands::Shortcuts::default())
         .invoke_handler(tauri::generate_handler![
             commands::load_state,
             commands::save_state,

@@ -11,9 +11,10 @@ interface Props {
   selectedTemplateId: string;
   dispatch: (a: Action) => void;
   inputRef: RefObject<HTMLInputElement | null>;
+  placeholder: string;
 }
 
-export function TaskForm({ templates, projects, defaultProjectId, selectedTemplateId, dispatch, inputRef }: Props) {
+export function TaskForm({ templates, projects, defaultProjectId, selectedTemplateId, dispatch, inputRef, placeholder }: Props) {
   const [title, setTitle] = useState('');
   const [estimate, setEstimate] = useState(1);
   const [usId, setUsId] = useState('');
@@ -53,7 +54,7 @@ export function TaskForm({ templates, projects, defaultProjectId, selectedTempla
         <input
           ref={inputRef}
           type="text"
-          placeholder="Sur quoi travaillez-vous ? (N)"
+          placeholder={placeholder}
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           className="w-full bg-zinc-900 border border-zinc-800 rounded-2xl px-6 py-4 focus:outline-none focus:border-emerald-500/50 transition-colors text-lg"

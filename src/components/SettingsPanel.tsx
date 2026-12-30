@@ -4,6 +4,7 @@ import { FolderOpen, Play, Plus, Trash2 } from 'lucide-react';
 import { logError, native } from '../native';
 import { Action } from '../state';
 import { Project, Settings, SoundId, TaskTemplate, ThemeId } from '../types';
+import { ShortcutSettings } from './ShortcutSettings';
 import { playSound, SOUNDS } from '../utils/alerts';
 
 interface Props {
@@ -11,6 +12,7 @@ interface Props {
   templates: TaskTemplate[];
   projects: Project[];
   dispatch: (a: Action) => void;
+  onCaptureShortcut: (capturing: boolean) => void;
 }
 
 const label = 'text-[10px] font-bold uppercase tracking-widest text-zinc-500';
@@ -81,7 +83,7 @@ function StagesField({ template, dispatch }: { template: TaskTemplate; dispatch:
   );
 }
 
-export function SettingsPanel({ settings, templates, projects, dispatch }: Props) {
+export function SettingsPanel({ settings, templates, projects, dispatch, onCaptureShortcut }: Props) {
   const set = (patch: Partial<Settings>) => dispatch({ type: 'SETTINGS_UPDATE', patch });
   const [autostart, setAutostart] = useState<boolean | null>(null);
   const [systemError, setSystemError] = useState<string | null>(null);
@@ -200,12 +202,6 @@ export function SettingsPanel({ settings, templates, projects, dispatch }: Props
         <Toggle checked={settings.closeToTray} onChange={(v) => set({ closeToTray: v })}>
           Garder PomoTasker actif dans la zone de notification à la fermeture
         </Toggle>
-        <Toggle checked={settings.globalShortcut} onChange={(v) => set({ globalShortcut: v })}>
-          <span>
-            Raccourcis depuis n'importe quelle application : <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+ <kbd>P</kbd> démarrer/pause ·{' '}
-            <kbd>F</kbd> focus · <kbd>J</kbd> terminer et passer à la suivante · <kbd>D</kbd> confier à l'IA et passer à la suivante · <kbd>R</kbd> réunion
-          </span>
-        </Toggle>
         <Toggle
           checked={autostart === true}
           disabled={autostart === null}
@@ -228,6 +224,13 @@ export function SettingsPanel({ settings, templates, projects, dispatch }: Props
           <FolderOpen className="w-3.5 h-3.5" /> Ouvrir le dossier des données et des copies quotidiennes
         </button>
         {systemError && <p className="text-xs text-red-400">{systemError}</p>}
+      </Section>
+
+      <Section title="Raccourcis clavier">
+        <ShortcutSettings shortcuts={settings.shortcuts} onChange={(shortcuts) => set({ shortcuts })} onCapture={onCaptureShortcut} />
+        <Toggle checked={settings.globalShortcut} onChange={(v) => set({ globalShortcut: v })}>
+          Activer les raccourcis « Partout », depuis n'importe quelle application
+        </Toggle>
       </Section>
 
       <Section title="Affichage">

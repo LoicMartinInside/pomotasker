@@ -15,6 +15,7 @@ import {
   TimerMode,
   WorkSession,
 } from './types';
+import { DEFAULT_SHORTCUTS, migrateShortcuts } from './shortcuts';
 import { formatTimeHM, localDateKey } from './utils/time';
 
 /** Une session plus courte que ce seuil (en secondes) n'est pas enregistrée. */
@@ -48,6 +49,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autoPip: false,
   closeToTray: true,
   globalShortcut: false,
+  shortcuts: DEFAULT_SHORTCUTS,
   planReminder: true,
   planReminderTime: '09:00',
   maxGenerations: 3,
@@ -396,6 +398,7 @@ export function migrateState(raw: unknown): AppState {
     autoPip: rs.autoPip === true,
     closeToTray: bool(rs.closeToTray, D.closeToTray),
     globalShortcut: rs.globalShortcut === true,
+    shortcuts: migrateShortcuts(rs.shortcuts),
     planReminder: bool(rs.planReminder, D.planReminder),
     planReminderTime: TIME_RE.test(rs.planReminderTime) ? rs.planReminderTime : D.planReminderTime,
     maxGenerations: clampInt(rs.maxGenerations, 0, 20, D.maxGenerations),

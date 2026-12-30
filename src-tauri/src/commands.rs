@@ -2,6 +2,7 @@
 //! une fenêtre sont asynchrones : sur le fil principal, elles figeraient l'application.
 
 use std::sync::atomic::Ordering;
+use std::sync::Mutex;
 
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::ManagerExt;
@@ -11,15 +12,6 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::storage::Storage;
 use crate::{ai_sessions, tray, Runtime};
-
-/// Raccourcis système et commandes envoyées à l'interface (traitées dans App.tsx).
-const SHORTCUTS: [(&str, &str); 5] = [
-    ("Ctrl+Alt+P", "toggle-timer"),
-    ("Ctrl+Alt+F", "start-focus"),
-    ("Ctrl+Alt+J", "next-task"),
-    ("Ctrl+Alt+D", "delegate-task"),
-    ("Ctrl+Alt+R", "toggle-meeting"),
-];
 
 type CmdResult<T = ()> = Result<T, String>;
 
@@ -126,34 +118,60 @@ pub fn set_tray_status(app: AppHandle, status: String) -> CmdResult {
     }
 }
 
-/// Renvoie les raccourcis indisponibles ; échoue seulement si aucun n'a pu être enregistré.
+/// Raccourcis système choisis par l'utilisateur et commandes envoyées à l'interface (voir shortcuts.ts).
+#[derive(Default)]
+pub struct Shortcuts {
+    commands: Mutex<Vec<(Shortcut, String)>>,
+    /// Un seul changement à la fois. Distinct de `commands`, que lit le fil principal
+    /// pendant que l'enregistrement attend ce même fil.
+    update: Mutex<()>,
+}
+
+impl Shortcuts {
+    pub fn command(&self, pressed: &Shortcut) -> Option<String> {
+        let commands = self.commands.lock().unwrap_or_else(|e| e.into_inner());
+        let found = commands.iter().find(|(shortcut, _)| shortcut == pressed);
+        found.map(|(_, command)| command.clone())
+    }
+
+    fn replace(&self, commands: Vec<(Shortcut, String)>) {
+        *self.commands.lock().unwrap_or_else(|e| e.into_inner()) = commands;
+    }
+}
+
+/// Remplace tous les raccourcis système. Renvoie ceux qui sont indisponibles ; échoue si aucun
+/// n'a pu être enregistré alors que plusieurs étaient demandés (environnement non pris en charge).
 #[tauri::command(async)]
-pub fn set_global_shortcuts(app: AppHandle, enabled: bool) -> CmdResult<Vec<&'static str>> {
+pub fn set_global_shortcuts(
+    app: AppHandle,
+    state: State<Shortcuts>,
+    bindings: Vec<(String, String)>,
+) -> CmdResult<Vec<String>> {
+    let _update = state.update.lock().unwrap_or_else(|e| e.into_inner());
     let shortcuts = app.global_shortcut();
+    shortcuts.unregister_all().map_err(text)?;
+
+    let total = bindings.len();
     let mut unavailable = Vec::new();
-    for (keys, _) in SHORTCUTS {
-        match (enabled, shortcuts.is_registered(keys)) {
-            (true, false) => {
-                if let Err(e) = shortcuts.register(keys) {
-                    eprintln!("Raccourci {keys} indisponible : {e}");
-                    unavailable.push(keys);
-                }
+    let mut registered = Vec::new();
+    for (keys, command) in bindings {
+        let result = keys
+            .parse::<Shortcut>()
+            .map_err(text)
+            .and_then(|s| shortcuts.register(s).map(|()| s).map_err(text));
+        match result {
+            Ok(shortcut) => registered.push((shortcut, command)),
+            Err(e) => {
+                eprintln!("Raccourci {keys} indisponible : {e}");
+                unavailable.push(keys);
             }
-            (false, true) => shortcuts.unregister(keys).map_err(text)?,
-            _ => {}
         }
     }
-    if unavailable.len() == SHORTCUTS.len() {
+    state.replace(registered);
+    if total > 1 && unavailable.len() == total {
         return Err("aucun raccourci système disponible".into());
     }
     Ok(unavailable)
-}
-
-pub fn shortcut_command(pressed: &Shortcut) -> Option<&'static str> {
-    SHORTCUTS
-        .iter()
-        .find(|(keys, _)| keys.parse::<Shortcut>().is_ok_and(|s| s == *pressed))
-        .map(|(_, command)| *command)
 }
 
 #[tauri::command(async)]
@@ -215,10 +233,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chaque_raccourci_declenche_sa_commande() {
-        for (keys, command) in SHORTCUTS {
-            assert_eq!(shortcut_command(&keys.parse().unwrap()), Some(command));
+    fn un_raccourci_declenche_la_commande_choisie() {
+        let shortcuts = Shortcuts::default();
+        shortcuts.replace(vec![("Ctrl+Alt+P".parse().unwrap(), "toggle-timer".into())]);
+        shortcuts.replace(vec![(
+            "Ctrl+Shift+F8".parse().unwrap(),
+            "toggle-timer".into(),
+        )]);
+        let command = |keys: &str| shortcuts.command(&keys.parse().unwrap());
+        assert_eq!(command("Ctrl+Shift+F8").as_deref(), Some("toggle-timer"));
+        assert_eq!(command("Ctrl+Alt+P"), None);
+    }
+
+    /// Même liste que COMBO_RE dans shortcuts.ts.
+    #[test]
+    fn les_touches_proposees_sont_comprises() {
+        let named =
+            "Space ArrowUp ArrowDown ArrowLeft ArrowRight Insert Delete Home End PageUp PageDown";
+        let keys = ('A'..='Z')
+            .chain('0'..='9')
+            .map(String::from)
+            .chain((1..=24).map(|n| format!("F{n}")))
+            .chain(named.split(' ').map(String::from));
+        for key in keys {
+            let combo = format!("Ctrl+Alt+Shift+Super+{key}");
+            assert!(combo.parse::<Shortcut>().is_ok(), "{combo}");
         }
-        assert_eq!(shortcut_command(&"Ctrl+Alt+K".parse().unwrap()), None);
     }
 }

@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { AlertCircle, Bot, Pause, Play, RotateCcw, SkipForward, Target, Users } from 'lucide-react';
 import { Task, TimerMode } from '../types';
 import { GenerationCounts, generationSummary, taskLabel } from '../state';
+import { Shortcuts, withShortcut } from '../shortcuts';
 import { formatClock } from '../utils/time';
 
 const MODE_LABEL: Record<TimerMode, string> = {
@@ -27,6 +28,7 @@ export interface TimerView {
   /** Pomodoros complets aujourd'hui / objectif (objectif 0 = masqué). */
   goal: { done: number; target: number };
   generations: GenerationCounts;
+  shortcuts: Shortcuts;
 }
 
 interface Props extends TimerView {
@@ -154,7 +156,7 @@ export function TimerCard(p: Props) {
           className={`rounded-3xl transition-all active:scale-95 shadow-lg disabled:opacity-40 disabled:cursor-not-allowed ${
             p.compact ? 'p-4' : 'p-6'
           } ${p.running ? 'bg-zinc-100 text-zinc-950 hover:bg-zinc-50' : 'bg-emerald-500 text-black hover:bg-emerald-400'}`}
-          title={p.running ? 'Pause (Espace)' : 'Démarrer (Espace)'}
+          title={withShortcut(p.running ? 'Pause' : 'Démarrer', p.shortcuts, 'toggle-timer')}
           aria-label={p.running ? 'Pause' : 'Démarrer'}
         >
           {p.running ? (
@@ -168,7 +170,7 @@ export function TimerCard(p: Props) {
           className={`rounded-2xl transition-all active:scale-95 ${p.compact ? 'p-3' : 'p-4'} ${
             inMeeting ? 'bg-amber-500 text-black' : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
           }`}
-          title={inMeeting ? 'Terminer la réunion (R)' : 'Démarrer une réunion (R)'}
+          title={withShortcut(inMeeting ? 'Terminer la réunion' : 'Démarrer une réunion', p.shortcuts, 'toggle-meeting')}
           aria-label="Réunion"
         >
           <Users className={p.compact ? 'w-5 h-5' : 'w-6 h-6'} />
@@ -179,7 +181,7 @@ export function TimerCard(p: Props) {
           className={`rounded-2xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition-all active:scale-95 disabled:opacity-40 ${
             p.compact ? 'p-3' : 'p-4'
           }`}
-          title="Passer à la phase suivante (S)"
+          title={withShortcut('Passer à la phase suivante', p.shortcuts, 'skip-phase')}
           aria-label="Passer"
         >
           <SkipForward className={p.compact ? 'w-5 h-5' : 'w-6 h-6'} />

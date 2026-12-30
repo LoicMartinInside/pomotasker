@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-import { lazy, Suspense, useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { Fragment, lazy, Suspense, useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -35,6 +35,7 @@ import {
 } from './state';
 import { AiLink, Task, TaskStatus, TimerMode } from './types';
 import { logError, MiniAction, native, sendToMini, subscribe } from './native';
+import { comboFromEvent, formatCombo, globalBindings, SHORTCUT_ACTIONS, withShortcut } from './shortcuts';
 import { usePersistence } from './hooks/usePersistence';
 import { playSound, unlockAudio } from './utils/alerts';
 import { exportCSV, exportJSON } from './utils/export';
@@ -85,6 +86,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastData | null>(null);
   const [prompt, setPrompt] = useState<{ taskId: string; deadline: number } | null>(null);
+  const [capturingShortcut, setCapturingShortcut] = useState(false);
   const [planning, setPlanning] = useState(false);
   const closePlanner = useCallback(() => setPlanning(false), []);
   const taskInputRef = useRef<HTMLInputElement>(null);
@@ -226,13 +228,15 @@ export default function App() {
   useEffect(() => {
     if (ready) void native.setCloseToTray(settings.closeToTray).catch(logError('Réglage de fermeture non appliqué'));
   }, [ready, settings.closeToTray]);
+  // Suspendus pendant la saisie d'un raccourci : le système intercepterait la combinaison tapée.
+  const bindingsJson = JSON.stringify(settings.globalShortcut && !capturingShortcut ? globalBindings(settings.shortcuts) : []);
   useEffect(() => {
     if (!ready) return;
     native
-      .setGlobalShortcuts(settings.globalShortcut)
+      .setGlobalShortcuts(JSON.parse(bindingsJson))
       .then((unavailable) => {
         if (unavailable.length === 0) return;
-        const message = `Raccourci(s) indisponible(s), déjà utilisé(s) par une autre application : ${unavailable.join(', ')}.`;
+        const message = `Raccourci(s) indisponible(s), déjà utilisé(s) par une autre application : ${unavailable.map(formatCombo).join(', ')}.`;
         setToast({ id: Date.now(), message, tone: 'error' });
       })
       .catch((e) => {
@@ -240,7 +244,7 @@ export default function App() {
         dispatch({ type: 'SETTINGS_UPDATE', patch: { globalShortcut: false } });
         setToast({ id: Date.now(), message: 'Raccourcis système indisponibles (déjà utilisés ou non pris en charge).', tone: 'error' });
       });
-  }, [ready, settings.globalShortcut]);
+  }, [ready, bindingsJson]);
 
   // --- Actions ---
 
@@ -443,6 +447,7 @@ export default function App() {
     longBreakEnabled: settings.longBreakEnabled,
     goal: { done: todayStats(state, now).pomodoros, target: settings.dailyGoal },
     generations,
+    shortcuts: settings.shortcuts,
   };
   // Comparaison en JSON : un seul envoi par changement visible, et non quatre par seconde.
   const snapshotJson = JSON.stringify({ view, theme } satisfies MiniSnapshot);
@@ -481,40 +486,35 @@ export default function App() {
   shortcutRef.current = (e: KeyboardEvent) => {
     const target = e.target as HTMLElement | null;
     if (target && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return;
-    if (e.ctrlKey || e.metaKey || e.altKey || prompt || planning || !ready) return;
-    switch (e.key.toLowerCase()) {
-      case ' ':
-        e.preventDefault(); // évite aussi d'activer le bouton qui a le focus
-        toggleTimer();
-        break;
-      case 'f':
-        startFocus();
-        break;
-      case 'j':
-        if (!e.repeat) finishAndSelectNext(); // touche maintenue : ne pas terminer toute la liste
-        break;
-      case 'd':
-        if (!e.repeat) delegateAndContinue();
-        break;
-      case 'g':
-        if (!e.repeat) toggleGeneration(current);
-        break;
-      case 'r':
-        toggleMeeting();
-        break;
-      case 's':
+    if (prompt || planning || !ready) return;
+    const combo = comboFromEvent(e);
+    const action = combo && SHORTCUT_ACTIONS.find(({ id }) => settings.shortcuts[id].local === combo);
+    if (!action) return;
+    e.preventDefault(); // évite aussi d'activer le bouton qui a le focus
+    if (e.repeat) return; // touche maintenue : ne pas terminer toute la liste
+    switch (action.id) {
+      case 'toggle-timer':
+        return toggleTimer();
+      case 'start-focus':
+        return startFocus();
+      case 'next-task':
+        return void finishAndSelectNext();
+      case 'delegate-task':
+        return void delegateAndContinue();
+      case 'toggle-generation':
+        return toggleGeneration(current);
+      case 'toggle-meeting':
+        return toggleMeeting();
+      case 'skip-phase':
         if (!meeting) dispatch({ type: 'TIMER_SKIP', now: Date.now() });
-        break;
-      case 'n':
-        if (!state.ui.isCompact) {
-          e.preventDefault();
-          setTab('tasks');
-          taskInputRef.current?.focus();
-        }
-        break;
-      case 'c':
-        dispatch({ type: 'UI_UPDATE', patch: { isCompact: !state.ui.isCompact } });
-        break;
+        return;
+      case 'new-task':
+        if (state.ui.isCompact) return;
+        setTab('tasks');
+        taskInputRef.current?.focus();
+        return;
+      case 'toggle-compact':
+        return dispatch({ type: 'UI_UPDATE', patch: { isCompact: !state.ui.isCompact } });
     }
   };
   useEffect(() => {
@@ -641,7 +641,7 @@ export default function App() {
               <button
                 onClick={() => dispatch({ type: 'UI_UPDATE', patch: { isCompact: false } })}
                 className="p-1.5 rounded-lg bg-zinc-800 text-zinc-400 hover:text-zinc-50 transition-colors"
-                title="Mode normal (C)"
+                title={withShortcut('Mode normal', settings.shortcuts, 'toggle-compact')}
                 aria-label="Mode normal"
               >
                 <Maximize2 className="w-3.5 h-3.5" />
@@ -663,7 +663,7 @@ export default function App() {
               <button
                 onClick={() => dispatch({ type: 'UI_UPDATE', patch: { isCompact: true } })}
                 className={iconBtn}
-                title="Mode compact (C)"
+                title={withShortcut('Mode compact', settings.shortcuts, 'toggle-compact')}
                 aria-label="Mode compact"
               >
                 <Minimize2 className="w-4 h-4" />
@@ -697,6 +697,7 @@ export default function App() {
               templates={state.templates}
               projects={state.projects}
               dispatch={dispatch}
+              onCaptureShortcut={setCapturingShortcut}
             />
           )}
         </AnimatePresence>
@@ -713,6 +714,7 @@ export default function App() {
               selectedTemplateId={state.selectedTemplateId}
               dispatch={dispatch}
               inputRef={taskInputRef}
+              placeholder={withShortcut('Sur quoi travaillez-vous ?', settings.shortcuts, 'new-task')}
             />
 
             <section>
@@ -762,8 +764,13 @@ export default function App() {
 
             <footer className="mt-24 pt-8 border-t border-zinc-900 text-center space-y-2">
               <p className="text-[10px] text-zinc-600">
-                Raccourcis : <kbd>Espace</kbd> démarrer/pause · <kbd>F</kbd> focus · <kbd>J</kbd> terminer et passer à la suivante · <kbd>D</kbd> confier à l'IA et passer à la suivante · <kbd>G</kbd> génération IA · <kbd>R</kbd> réunion · <kbd>S</kbd> passer · <kbd>N</kbd> nouvelle tâche ·{' '}
-                <kbd>C</kbd> mode compact
+                Raccourcis :{' '}
+                {SHORTCUT_ACTIONS.filter(({ id }) => settings.shortcuts[id].local).map(({ id, short }, i) => (
+                  <Fragment key={id}>
+                    {i > 0 && ' · '}
+                    <kbd>{formatCombo(settings.shortcuts[id].local!)}</kbd> {short}
+                  </Fragment>
+                ))}
               </p>
               <p className="text-xs text-zinc-600">Restez concentré. Un Pomodoro à la fois.</p>
             </footer>

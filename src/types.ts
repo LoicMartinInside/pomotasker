@@ -1,3 +1,5 @@
+import type { Shortcuts } from './shortcuts';
+
 export enum TaskStatus {
   TODO = 'TODO',
   IN_PROGRESS = 'IN_PROGRESS',
@@ -111,8 +113,9 @@ export interface Settings {
   autoPip: boolean;
   /** Fermer la fenêtre laisse l'application active dans la zone de notification. */
   closeToTray: boolean;
-  /** Raccourcis système Ctrl+Alt+P, F, J, D et R (voir SHORTCUTS dans src-tauri/src/commands.rs). */
+  /** Active les raccourcis « partout » (voir shortcuts.ts). */
   globalShortcut: boolean;
+  shortcuts: Shortcuts;
   /** Notification quotidienne tant que la journée n'est pas planifiée. */
   planReminder: boolean;
   /** Heure locale du rappel, HH:MM. */

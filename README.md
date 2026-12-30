@@ -72,7 +72,9 @@ L'installation détecte les données de PomoTasker sous Linux et, depuis WSL, ce
 
 ## Raccourcis clavier
 
-| Action | Dans la fenêtre | Partout (à activer dans Réglages > Application) |
+Tous se changent, ou se retirent, dans Réglages > Raccourcis clavier. Ceux d'origine :
+
+| Action | Dans la fenêtre | Partout (à activer dans les réglages) |
 | --- | --- | --- |
 | Démarrer / mettre en pause | `Espace` | `Ctrl+Alt+P` |
 | Lancer un focus (écourte la pause en cours) | `F` | `Ctrl+Alt+F` |
@@ -84,6 +86,7 @@ L'installation détecte les données de PomoTasker sous Linux et, depuis WSL, ce
 ## Architecture
 
 - `src/state.ts` : toute la logique métier (reducer pur). La fenêtre principale détient l'état.
+- `src/shortcuts.ts` : raccourcis clavier, valeurs d'origine et règles de validité.
 - `src/native.ts` : seul point de contact entre l'interface et Rust.
 - `src/components/MiniApp.tsx` : mini-fenêtre ; elle affiche l'état reçu et renvoie des actions.
 - `src-tauri/src/storage.rs` : lecture, écriture atomique, copies de sécurité.
