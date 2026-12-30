@@ -17,6 +17,7 @@ import {
   activeTask as selectActiveTask,
   createInitialState,
   dayInView,
+  focusNearlyOver,
   generationCounts,
   generationSummary,
   isRunning,
@@ -305,11 +306,12 @@ export default function App() {
     dispatch({ type: 'FOCUS_START', now: Date.now() });
   };
 
-  /** Termine la tâche en cours et sélectionne la suivante ; un focus en cours continue. */
+  /** Termine la tâche en cours et sélectionne la suivante ; un focus en cours continue, sauf s'il touche à sa fin. */
   const finishAndSelectNext = (report: (message: string) => void = showError): string | undefined => {
     const next = nextTask(state, Date.now());
     const finished = current && current.status !== TaskStatus.DONE ? current : undefined;
     if (!next && !finished) return void report('Aucune tâche à faire.');
+    const takesBreak = finished && focusNearlyOver(state, Date.now());
     dispatch({ type: 'TASK_NEXT', now: Date.now() });
     if (prompt) {
       // Répond aussi à la question « tâche terminée ? » : la pause démarre.
@@ -318,6 +320,7 @@ export default function App() {
     }
     const message = [
       finished && `« ${taskLabel(finished)} » terminée.`,
+      takesBreak && 'Place à la pause.',
       next ? `Tâche suivante : « ${taskLabel(next)} ».` : 'Aucune autre tâche à faire.',
     ]
       .filter(Boolean)
@@ -494,6 +497,7 @@ export default function App() {
     if (!ready) return;
     if (a.type === 'ready') pushSnapshot();
     if (a.type === 'toggle') remoteToggle();
+    if (a.type === 'next') finishAndSelectNext();
     if (a.type === 'skip' && !meeting) dispatch({ type: 'TIMER_SKIP', now: Date.now() });
     if (a.type === 'meeting') toggleMeeting();
     if (a.type === 'messages') toggleMessages();
@@ -569,6 +573,7 @@ export default function App() {
       onToggle={() => toggleTimer()}
       onReset={() => dispatch({ type: 'TIMER_RESET', now: Date.now() })}
       onSkip={() => dispatch({ type: 'TIMER_SKIP', now: Date.now() })}
+      onNext={() => finishAndSelectNext()}
       onMeeting={toggleMeeting}
       onMessages={toggleMessages}
       onMessagesContinue={continueMessages}

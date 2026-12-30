@@ -38,7 +38,7 @@ export function subscribe<T>(event: string, handler: (payload: T) => void): () =
 // --- Dialogue avec la mini-fenêtre -------------------------------------------
 // La fenêtre principale détient l'état ; la mini-fenêtre l'affiche et renvoie des actions.
 
-export type MiniAction = { type: 'ready' | 'toggle' | 'skip' | 'meeting' | 'messages' | 'messages-continue' | 'messages-stop-asked' } | { type: 'label'; label: string };
+export type MiniAction = { type: 'ready' | 'toggle' | 'next' | 'skip' | 'meeting' | 'messages' | 'messages-continue' | 'messages-stop-asked' } | { type: 'label'; label: string };
 
 export const sendToMini = (snapshot: unknown) => emitTo('mini', 'mini:snapshot', snapshot);
 export const sendToMain = (action: MiniAction) => emitTo('main', 'mini:action', action);

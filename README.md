@@ -51,6 +51,10 @@ Chaque jour, un bandeau propose de choisir les tâches du jour. Sont cochées d'
 
 Si la journée n'est pas planifiée à 9 h, une notification le rappelle, une fois par jour. L'heure se change, et le rappel se désactive, dans Réglages > Application.
 
+## Terminer une tâche en plein focus
+
+`J`, ou le bouton à double coche, termine la tâche en cours et passe à la suivante sans arrêter le minuteur. S'il reste moins de focus que la durée d'une pause courte, la pause démarre tout de suite : le Pomodoro est compté pour la tâche terminée, pas pour la suivante.
+
 ## Mails et messageries
 
 `M`, ou le bouton enveloppe, démarre la lecture des messages comme une réunion : le minuteur se met en pause et le temps est compté à part, sous « Messagerie ». Il figure aussi dans la feuille de temps.

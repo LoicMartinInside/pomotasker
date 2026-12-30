@@ -56,6 +56,7 @@ export function MiniApp() {
           compact
           onToggle={() => send({ type: 'toggle' })}
           onReset={() => {}}
+          onNext={() => send({ type: 'next' })}
           onSkip={() => send({ type: 'skip' })}
           onMeeting={() => send({ type: 'meeting' })}
           onMessages={() => send({ type: 'messages' })}

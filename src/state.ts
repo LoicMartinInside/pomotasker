@@ -162,6 +162,11 @@ export function planReminderDue(state: AppState, now: number): boolean {
   );
 }
 
+/** Vrai s'il reste moins de focus que la durée d'une pause courte : trop peu pour entamer une autre tâche. */
+export function focusNearlyOver(state: AppState, now: number): boolean {
+  return isRunning(state) && state.timer.mode === TimerMode.WORK && remainingSeconds(state, now) < state.settings.breakDuration * 60;
+}
+
 /** Heure (ms) de la prochaine question « toujours sur vos messages ? », ou null. */
 function messagesCheckAt(state: AppState): number | null {
   const m = state.meeting;
@@ -605,10 +610,10 @@ function recordGeneration(state: AppState, id: string, now: number): AppState {
 }
 
 /** Met le timer en pause (en enregistrant la session partielle). */
-function pauseTimer(state: AppState, now: number): AppState {
+function pauseTimer(state: AppState, now: number, completedPomodoro = false): AppState {
   if (!isRunning(state)) return state;
   const left = remainingSeconds(state, now);
-  const s = closePhaseSession(state, now);
+  const s = closePhaseSession(state, now, completedPomodoro);
   return { ...s, timer: { ...s.timer, endAt: null, timeLeft: left } };
 }
 
@@ -695,6 +700,45 @@ function continueOn(before: AppState, state: AppState, next: Task, now: number):
   return s;
 }
 
+/** Compte le Pomodoro dans la série et prépare la pause, courte ou longue. */
+function enterBreak(state: AppState): AppState {
+  const cycles = state.timer.cyclesSinceLongBreak + 1;
+  const long = state.settings.longBreakEnabled && cycles >= state.settings.longBreakInterval;
+  const s = setPhase(state, long ? TimerMode.LONG_BREAK : TimerMode.BREAK);
+  return { ...s, timer: { ...s.timer, cyclesSinceLongBreak: long ? 0 : cycles } };
+}
+
+/** Marque une tâche comme terminée ; si elle était en focus, enregistre la session et compte le Pomodoro entamé. */
+function finishTask(state: AppState, id: string, now: number, completedPomodoro = false): AppState {
+  let s = recordGeneration(state, id, now);
+  let extraCycle = 0;
+  if (s.timer.activeTaskId === id) {
+    if (isRunning(s) && s.timer.mode === TimerMode.WORK) {
+      extraCycle = 1;
+      s = pauseTimer(s, now, completedPomodoro);
+    }
+    s = { ...s, timer: { ...s.timer, activeTaskId: null } };
+  }
+  return updateTask(s, id, (t) => ({
+    ...t,
+    status: TaskStatus.DONE,
+    completed_cycles: t.completed_cycles + extraCycle,
+    finished_at: iso(now),
+    generation: undefined,
+  }));
+}
+
+/**
+ * Termine la tâche active et passe à `next`. Le focus en cours continue, sauf s'il touche à sa fin :
+ * le Pomodoro est alors compté pour la tâche terminée et la pause démarre.
+ */
+function finishAndContinue(state: AppState, id: string, next: Task | undefined, now: number): AppState {
+  const early = focusNearlyOver(state, now);
+  const s = finishTask(state, id, now, early);
+  if (early) return startTimer(enterBreak(next ? selectNext(s, next, now) : s), now);
+  return next ? continueOn(state, s, next, now) : s;
+}
+
 function dismiss(state: AppState, eventId?: string): AppState {
   if (!eventId || state.dismissedEventIds.includes(eventId)) return state;
   return { ...state, dismissedEventIds: [...state.dismissedEventIds, eventId].slice(-MAX_DISMISSED) };
@@ -738,10 +782,7 @@ export function reducer(state: AppState, action: Action): AppState {
         const taskId = state.timer.sessionTaskId ?? state.timer.activeTaskId;
         let s = closePhaseSession(state, endAt, true);
         if (taskId) s = updateTask(s, taskId, (t) => ({ ...t, completed_cycles: t.completed_cycles + 1 }));
-        const cycles = s.timer.cyclesSinceLongBreak + 1;
-        const long = s.settings.longBreakEnabled && cycles >= s.settings.longBreakInterval;
-        s = setPhase(s, long ? TimerMode.LONG_BREAK : TimerMode.BREAK);
-        s = { ...s, timer: { ...s.timer, cyclesSinceLongBreak: long ? 0 : cycles } };
+        s = enterBreak(s);
         // Sans tâche active (supprimée entre-temps), la pause démarre directement ;
         // sinon l'UI affiche la question « tâche terminée ? » puis lance la pause.
         if (!taskId && !overdue) s = startTimer(s, action.now);
@@ -930,26 +971,11 @@ export function reducer(state: AppState, action: Action): AppState {
       if (task.status === TaskStatus.DONE) {
         return updateTask(state, task.id, (t) => ({ ...t, status: TaskStatus.TODO, finished_at: undefined, archived: undefined }));
       }
-      let s = recordGeneration(state, task.id, action.now);
-      let extraCycle = 0;
-      if (s.timer.activeTaskId === task.id) {
-        if (isRunning(s) && s.timer.mode === TimerMode.WORK) {
-          // Terminée en cours de focus : on enregistre la session et on compte le Pomodoro entamé.
-          extraCycle = 1;
-          s = pauseTimer(s, action.now);
-        }
-        s = { ...s, timer: { ...s.timer, activeTaskId: null } };
-      }
-      s = updateTask(s, task.id, (t) => ({
-        ...t,
-        status: TaskStatus.DONE,
-        completed_cycles: t.completed_cycles + extraCycle,
-        finished_at: iso(action.now),
-        generation: undefined,
-      }));
       // Si l'IA attend sur une autre tâche, on y passe directement.
-      const [waiting] = waitingTasks(s);
-      return state.timer.activeTaskId === task.id && waiting ? continueOn(state, s, waiting, action.now) : s;
+      const [waiting] = waitingTasks(state);
+      return state.timer.activeTaskId === task.id && waiting
+        ? finishAndContinue(state, task.id, waiting, action.now)
+        : finishTask(state, task.id, action.now);
     }
 
     case 'TASK_SELECT': {
@@ -976,12 +1002,10 @@ export function reducer(state: AppState, action: Action): AppState {
     }
 
     case 'TASK_NEXT': {
-      // Termine la tâche active et sélectionne la suivante, sans interrompre un focus en cours.
       const task = activeTask(state);
       const next = nextTask(state, action.now);
-      let s = state;
-      if (task && task.status !== TaskStatus.DONE) s = reducer(s, { type: 'TASK_TOGGLE_DONE', id: task.id, now: action.now });
-      return next ? continueOn(state, s, next, action.now) : s;
+      if (task && task.status !== TaskStatus.DONE) return finishAndContinue(state, task.id, next, action.now);
+      return next ? continueOn(state, state, next, action.now) : state;
     }
 
     case 'TASK_DELEGATE': {

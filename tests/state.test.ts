@@ -571,3 +571,52 @@ test('passer de la messagerie à une réunion enregistre la première', () => {
   assert.equal(s.meeting?.kind, 'meeting');
   assert.deepEqual(recorded(s, 'messages'), [4]);
 });
+
+// --- Terminer une tâche en plein focus ---
+
+const focusing = (elapsed: number, ...before: Parameters<typeof reducer>[1][]) => {
+  const s = run(fresh(), { type: 'TASK_SELECT', id: 't1', now: T0 }, { type: 'TIMER_START', now: T0 }, ...before);
+  return reducer(s, { type: 'TASK_NEXT', now: T0 + elapsed });
+};
+
+test('terminer avec moins d’une pause de focus restante : la pause démarre, le Pomodoro va à la tâche terminée', () => {
+  const s = focusing(21 * MIN); // reste 4 min, pause de 5 min
+  assert.equal(s.timer.mode, TimerMode.BREAK);
+  assert.equal(s.timer.endAt, T0 + 26 * MIN, 'pause complète');
+  assert.equal(s.timer.activeTaskId, 't2');
+  assert.equal(s.timer.cyclesSinceLongBreak, 1);
+  assert.deepEqual(s.tasks.map((t) => t.completed_cycles), [1, 0, 0]);
+  const focus = s.sessions.filter((x) => x.kind === 'focus');
+  assert.deepEqual(focus.map((x) => [x.taskId, x.duration, x.completedPomodoro]), [['t1', 21 * 60, true]]);
+  const after = reducer(s, { type: 'TIMER_COMPLETE', now: T0 + 26 * MIN });
+  assert.deepEqual([after.timer.mode, after.timer.sessionTaskId, after.timer.endAt], [TimerMode.WORK, 't2', T0 + 51 * MIN]);
+  assert.equal(after.tasks[1].completed_cycles, 0);
+});
+
+test('terminer avec au moins une pause de focus restante : le focus continue', () => {
+  const s = focusing(20 * MIN); // reste exactement 5 min
+  assert.deepEqual([s.timer.mode, s.timer.endAt, s.timer.sessionTaskId], [TimerMode.WORK, T0 + 25 * MIN, 't2']);
+  assert.equal(s.sessions[0].completedPomodoro, undefined);
+});
+
+test('fin de focus anticipée : pause longue au bon moment, et sans autre tâche à faire', () => {
+  const almost = fresh();
+  const s = run(
+    { ...almost, tasks: [almost.tasks[0]], timer: { ...almost.timer, cyclesSinceLongBreak: 3 } },
+    { type: 'TASK_SELECT', id: 't1', now: T0 },
+    { type: 'TIMER_START', now: T0 },
+    { type: 'TASK_NEXT', now: T0 + 23 * MIN },
+  );
+  assert.deepEqual([s.timer.mode, s.timer.cyclesSinceLongBreak, s.timer.activeTaskId], [TimerMode.LONG_BREAK, 0, null]);
+  assert.equal(s.timer.endAt, T0 + 38 * MIN);
+});
+
+test('cocher la tâche en fin de focus : pause si une tâche IA attend, sinon simple arrêt du minuteur', () => {
+  const start = run(fresh(), { type: 'TASK_SELECT', id: 't1', now: T0 }, { type: 'TIMER_START', now: T0 });
+  const check = { type: 'TASK_TOGGLE_DONE', id: 't1', now: T0 + 22 * MIN } as const;
+  const waiting = run(start, { type: 'GENERATION_SET', id: 't3', state: 'blocked', now: T0 + MIN }, check);
+  assert.deepEqual([waiting.timer.mode, waiting.timer.activeTaskId], [TimerMode.BREAK, 't3']);
+  assert.equal(waiting.tasks[2].generation?.state, 'blocked');
+  const alone = reducer(start, check);
+  assert.deepEqual([alone.timer.mode, alone.timer.endAt], [TimerMode.WORK, null]);
+});

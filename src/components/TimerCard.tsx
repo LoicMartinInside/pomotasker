@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react';
-import { AlertCircle, Bot, Mail, Pause, Play, RotateCcw, SkipForward, Target, Users } from 'lucide-react';
+import { AlertCircle, Bot, CheckCheck, Mail, Pause, Play, RotateCcw, SkipForward, Target, Users } from 'lucide-react';
 import { MeetingState, Task, TimerMode } from '../types';
 import { GenerationCounts, generationSummary, taskLabel } from '../state';
 import { Shortcuts, withShortcut } from '../shortcuts';
@@ -39,6 +39,8 @@ interface Props extends TimerView {
   onToggle: () => void;
   onReset: () => void;
   onSkip: () => void;
+  /** Termine la tâche en cours et passe à la suivante. */
+  onNext: () => void;
   onMeeting: () => void;
   onMessages: () => void;
   onMessagesContinue: () => void;
@@ -179,7 +181,7 @@ export function TimerCard(p: Props) {
           </button>
         </div>
       )}
-      <div className={`items-center justify-center gap-3 ${asking ? 'hidden' : 'flex'}`}>
+      <div className={`items-center justify-center ${p.compact ? 'gap-2' : 'gap-3'} ${asking ? 'hidden' : 'flex'}`}>
         {!p.compact && (
           <button
             onClick={p.onReset}
@@ -204,6 +206,17 @@ export function TimerCard(p: Props) {
           ) : (
             <Play className={`${p.compact ? 'w-6 h-6' : 'w-8 h-8'} fill-current`} />
           )}
+        </button>
+        <button
+          onClick={p.onNext}
+          disabled={!p.task}
+          className={`rounded-2xl bg-zinc-800 hover:bg-zinc-700 text-emerald-500 transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed ${
+            p.compact ? 'p-3' : 'p-4'
+          }`}
+          title={withShortcut('Terminer la tâche et passer à la suivante', p.shortcuts, 'next-task')}
+          aria-label="Terminer la tâche et passer à la suivante"
+        >
+          <CheckCheck className={p.compact ? 'w-5 h-5' : 'w-6 h-6'} />
         </button>
         <button
           onClick={p.onMeeting}
