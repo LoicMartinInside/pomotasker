@@ -40,9 +40,11 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(|app, shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
-                        send_command(app, "toggle-timer");
+                        if let Some(command) = commands::shortcut_command(shortcut) {
+                            send_command(app, command);
+                        }
                     }
                 })
                 .build(),
@@ -62,7 +64,7 @@ pub fn run() {
             commands::set_clock_active,
             commands::set_close_to_tray,
             commands::set_tray_status,
-            commands::set_global_shortcut,
+            commands::set_global_shortcuts,
             commands::get_autostart,
             commands::set_autostart,
             commands::toggle_mini,

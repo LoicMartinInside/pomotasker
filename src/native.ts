@@ -15,7 +15,8 @@ export const native = {
   setClockActive: (active: boolean) => invoke<void>('set_clock_active', { active }),
   setCloseToTray: (enabled: boolean) => invoke<void>('set_close_to_tray', { enabled }),
   setTrayStatus: (status: string) => invoke<void>('set_tray_status', { status }),
-  setGlobalShortcut: (enabled: boolean) => invoke<void>('set_global_shortcut', { enabled }),
+  /** Renvoie les raccourcis qui n'ont pas pu être enregistrés. */
+  setGlobalShortcuts: (enabled: boolean) => invoke<string[]>('set_global_shortcuts', { enabled }),
   getAutostart: () => invoke<boolean>('get_autostart'),
   setAutostart: (enabled: boolean) => invoke<void>('set_autostart', { enabled }),
   toggleMini: (forceOpen = false) => invoke<void>('toggle_mini', { forceOpen }),

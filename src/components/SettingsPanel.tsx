@@ -176,7 +176,8 @@ export function SettingsPanel({ settings, templates, projects, dispatch }: Props
         </Toggle>
         <Toggle checked={settings.globalShortcut} onChange={(v) => set({ globalShortcut: v })}>
           <span>
-            Démarrer / mettre en pause depuis n'importe quelle application (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd>)
+            Raccourcis depuis n'importe quelle application : <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+ <kbd>P</kbd> démarrer/pause ·{' '}
+            <kbd>F</kbd> focus · <kbd>J</kbd> terminer et passer à la suivante · <kbd>R</kbd> réunion
           </span>
         </Toggle>
         <Toggle

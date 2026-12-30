@@ -96,7 +96,7 @@ export interface Settings {
   autoPip: boolean;
   /** Fermer la fenêtre laisse l'application active dans la zone de notification. */
   closeToTray: boolean;
-  /** Raccourci système Ctrl+Alt+P : démarrer / mettre en pause. */
+  /** Raccourcis système Ctrl+Alt+P, F, J et R (voir SHORTCUTS dans src-tauri/src/commands.rs). */
   globalShortcut: boolean;
   calendar: CalendarSettings;
 }

@@ -105,6 +105,22 @@ export function activeTask(state: AppState): Task | undefined {
   return state.tasks.find((t) => t.id === state.timer.activeTaskId);
 }
 
+/**
+ * Tâche non terminée qui suit la tâche active, dans l'ordre affiché (groupes réunis, projet filtré).
+ * Revient au début en fin de liste ; undefined s'il n'y a pas d'autre tâche à faire.
+ */
+export function nextTask(state: AppState): Task | undefined {
+  const groups = new Map<string, Task[]>();
+  for (const t of state.tasks) {
+    if (t.archived || (state.ui.projectFilter && t.projectId !== state.ui.projectFilter)) continue;
+    const key = groupKey(t) ?? `task:${t.id}`;
+    groups.set(key, [...(groups.get(key) ?? []), t]);
+  }
+  const ordered = [...groups.values()].flat();
+  const index = ordered.findIndex((t) => t.id === state.timer.activeTaskId);
+  return [...ordered.slice(index + 1), ...ordered.slice(0, Math.max(index, 0))].find((t) => t.status !== TaskStatus.DONE);
+}
+
 /** Construit l'URL de ticket ; n'accepte que http(s) pour éviter les URL javascript:. */
 export function ticketUrl(settings: Settings, usId: string): string | null {
   const tpl = settings.ticketUrlTemplate.trim();
@@ -354,6 +370,7 @@ export type Action =
   | { type: 'TIMER_RESET'; now: number }
   | { type: 'TIMER_SKIP'; now: number }
   | { type: 'TIMER_COMPLETE'; now: number }
+  | { type: 'FOCUS_START'; now: number }
   | { type: 'START_PHASE_NOW'; now: number }
   | { type: 'PROMPT_TASK_DONE'; taskId: string; now: number }
   | { type: 'MEETING_START'; now: number; label: string; eventId?: string; endAt?: string }
@@ -368,6 +385,7 @@ export type Action =
   | { type: 'TASK_RESTORE'; task: Task; index: number }
   | { type: 'TASK_TOGGLE_DONE'; id: string; now: number }
   | { type: 'TASK_SELECT'; id: string; now: number }
+  | { type: 'TASK_NEXT'; now: number }
   | { type: 'TASK_MOVE'; fromId: string; toId: string }
   | { type: 'TASKS_ARCHIVE_DONE'; beforeDay: string }
   | { type: 'TASK_UNARCHIVE'; id: string }
@@ -483,6 +501,14 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'TIMER_SKIP': {
       const s = pauseTimer(state, action.now);
       return setPhase(s, s.timer.mode === TimerMode.WORK ? TimerMode.BREAK : TimerMode.WORK);
+    }
+
+    case 'FOCUS_START': {
+      // Lance un focus depuis n'importe quelle phase : une pause en cours est écourtée et enregistrée.
+      const task = activeTask(state);
+      if (state.meeting || !task || task.status === TaskStatus.DONE) return state;
+      if (state.timer.mode === TimerMode.WORK) return startTimer(state, action.now);
+      return startTimer(setPhase(pauseTimer(state, action.now), TimerMode.WORK), action.now);
     }
 
     case 'TIMER_COMPLETE': {
@@ -702,6 +728,21 @@ export function reducer(state: AppState, action: Action): AppState {
           return t.status === TaskStatus.IN_PROGRESS ? { ...t, status: TaskStatus.TODO } : t;
         }),
       };
+    }
+
+    case 'TASK_NEXT': {
+      // Termine la tâche active et sélectionne la suivante, sans interrompre un focus en cours.
+      const task = activeTask(state);
+      const next = nextTask(state);
+      let s = state;
+      if (task && task.status !== TaskStatus.DONE) s = reducer(s, { type: 'TASK_TOGGLE_DONE', id: task.id, now: action.now });
+      if (!next) return s;
+      s = reducer(s, { type: 'TASK_SELECT', id: next.id, now: action.now });
+      if (isRunning(state) && !isRunning(s)) {
+        s = startTimer(s, action.now);
+        s = { ...s, timer: { ...s.timer, endAt: state.timer.endAt } }; // même heure de fin, sans arrondi
+      }
+      return s;
     }
 
     case 'TASK_MOVE': {

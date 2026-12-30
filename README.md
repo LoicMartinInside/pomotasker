@@ -34,6 +34,15 @@ La version de développement utilise le sous-dossier `dev`. La variable `POMOTAS
 
 **Reprendre les données de la version web :** bouton « Restaurer une sauvegarde », puis choisir l'ancien `data.json`.
 
+## Raccourcis clavier
+
+| Action | Dans la fenêtre | Partout (à activer dans Réglages > Application) |
+| --- | --- | --- |
+| Démarrer / mettre en pause | `Espace` | `Ctrl+Alt+P` |
+| Lancer un focus (écourte la pause en cours) | `F` | `Ctrl+Alt+F` |
+| Terminer la tâche en cours et passer à la suivante | `J` | `Ctrl+Alt+J` |
+| Entrer / sortir de réunion | `R` | `Ctrl+Alt+R` |
+
 ## Architecture
 
 - `src/state.ts` : toute la logique métier (reducer pur). La fenêtre principale détient l'état.
@@ -51,5 +60,5 @@ Détection d'absence et Google Agenda. Leurs champs restent dans le format de do
 
 ## Limites connues
 
-- Sous Wayland, « toujours visible » et le raccourci système dépendent de l'environnement de bureau.
+- Sous Wayland, « toujours visible » et les raccourcis système dépendent de l'environnement de bureau.
 - Sous Linux, le clic gauche sur l'icône de notification n'ouvre pas la fenêtre : passer par le menu.

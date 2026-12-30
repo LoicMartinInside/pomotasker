@@ -21,6 +21,7 @@ import {
   createInitialState,
   isRunning,
   migrateState,
+  nextTask,
   OVERDUE_GRACE_MS,
   phaseSeconds,
   reducer,
@@ -171,11 +172,18 @@ export default function App() {
   }, [ready, settings.closeToTray]);
   useEffect(() => {
     if (!ready) return;
-    native.setGlobalShortcut(settings.globalShortcut).catch((e) => {
-      console.error(e);
-      dispatch({ type: 'SETTINGS_UPDATE', patch: { globalShortcut: false } });
-      setToast({ id: Date.now(), message: 'Raccourci Ctrl+Alt+P indisponible (déjà utilisé ou non pris en charge).', tone: 'error' });
-    });
+    native
+      .setGlobalShortcuts(settings.globalShortcut)
+      .then((unavailable) => {
+        if (unavailable.length === 0) return;
+        const message = `Raccourci(s) indisponible(s), déjà utilisé(s) par une autre application : ${unavailable.join(', ')}.`;
+        setToast({ id: Date.now(), message, tone: 'error' });
+      })
+      .catch((e) => {
+        console.error(e);
+        dispatch({ type: 'SETTINGS_UPDATE', patch: { globalShortcut: false } });
+        setToast({ id: Date.now(), message: 'Raccourcis système indisponibles (déjà utilisés ou non pris en charge).', tone: 'error' });
+      });
   }, [ready, settings.globalShortcut]);
 
   // --- Actions ---
@@ -204,6 +212,39 @@ export default function App() {
     }
     unlockAudio();
     dispatch({ type: 'TIMER_START', now: Date.now() });
+  };
+
+  /** Contrairement à toggleTimer, ne met jamais en pause et écourte une pause en cours. */
+  const startFocus = (report: (message: string) => void = showError) => {
+    if (meeting) return report('Réunion en cours : terminez-la avant de lancer un focus.');
+    if (!current) return report('Sélectionnez une tâche avant de commencer !');
+    if (current.status === TaskStatus.DONE) return report('Cette tâche est déjà terminée !');
+    if (running && timer.mode === TimerMode.WORK) return;
+    if (settings.autoPip) void openMini(true);
+    unlockAudio();
+    setPrompt(null);
+    dispatch({ type: 'FOCUS_START', now: Date.now() });
+  };
+
+  /** Termine la tâche en cours et sélectionne la suivante ; un focus en cours continue. */
+  const finishAndSelectNext = (report: (message: string) => void = showError): string | undefined => {
+    const next = nextTask(state);
+    const finished = current && current.status !== TaskStatus.DONE ? current : undefined;
+    if (!next && !finished) return void report('Aucune tâche à faire.');
+    dispatch({ type: 'TASK_NEXT', now: Date.now() });
+    if (prompt) {
+      // Répond aussi à la question « tâche terminée ? » : la pause démarre.
+      setPrompt(null);
+      dispatch({ type: 'START_PHASE_NOW', now: Date.now() });
+    }
+    const message = [
+      finished && `« ${taskLabel(finished)} » terminée.`,
+      next ? `Tâche suivante : « ${taskLabel(next)} ».` : 'Aucune autre tâche à faire.',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    setToast({ id: Date.now(), message });
+    return message;
   };
 
   const toggleMeeting = () => {
@@ -266,10 +307,21 @@ export default function App() {
   commandRef.current = (command) => {
     if (!ready) return;
     if (command === 'toggle-mini') void openMini();
-    if (command === 'toggle-meeting') toggleMeeting();
-    // La fenêtre est peut-être masquée : l'erreur passe par une notification.
-    if (command === 'toggle-timer')
-      remoteToggle((message) => void native.notify('PomoTasker', message).catch(logError('Notification impossible')));
+    // La fenêtre est peut-être masquée : les erreurs et confirmations passent par une notification.
+    const notify = (message: string) => void native.notify('PomoTasker', message).catch(logError('Notification impossible'));
+    const confirm = (message: string) => {
+      if (settings.notificationsEnabled && !document.hasFocus()) notify(message);
+    };
+    if (command === 'toggle-timer') remoteToggle(notify);
+    if (command === 'start-focus') startFocus(notify);
+    if (command === 'next-task') {
+      const message = finishAndSelectNext(notify);
+      if (message) confirm(message);
+    }
+    if (command === 'toggle-meeting') {
+      toggleMeeting();
+      confirm(meeting ? 'Réunion terminée.' : 'Réunion démarrée.');
+    }
   };
   useEffect(() => subscribe<string>('app:command', (c) => commandRef.current(c)), []);
 
@@ -330,6 +382,12 @@ export default function App() {
       case ' ':
         e.preventDefault(); // évite aussi d'activer le bouton qui a le focus
         toggleTimer();
+        break;
+      case 'f':
+        startFocus();
+        break;
+      case 'j':
+        if (!e.repeat) finishAndSelectNext(); // touche maintenue : ne pas terminer toute la liste
         break;
       case 'r':
         toggleMeeting();
@@ -572,7 +630,7 @@ export default function App() {
 
             <footer className="mt-24 pt-8 border-t border-zinc-900 text-center space-y-2">
               <p className="text-[10px] text-zinc-600">
-                Raccourcis : <kbd>Espace</kbd> démarrer/pause · <kbd>R</kbd> réunion · <kbd>S</kbd> passer · <kbd>N</kbd> nouvelle tâche ·{' '}
+                Raccourcis : <kbd>Espace</kbd> démarrer/pause · <kbd>F</kbd> focus · <kbd>J</kbd> terminer et passer à la suivante · <kbd>R</kbd> réunion · <kbd>S</kbd> passer · <kbd>N</kbd> nouvelle tâche ·{' '}
                 <kbd>C</kbd> mode compact
               </p>
               <p className="text-xs text-zinc-600">Restez concentré. Un Pomodoro à la fois.</p>

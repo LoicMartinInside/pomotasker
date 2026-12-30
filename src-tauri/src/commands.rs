@@ -6,13 +6,19 @@ use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
-use tauri_plugin_global_shortcut::GlobalShortcutExt;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::storage::Storage;
 use crate::{tray, Runtime};
 
-const TOGGLE_SHORTCUT: &str = "Ctrl+Alt+P";
+/// Raccourcis système et commandes envoyées à l'interface (traitées dans App.tsx).
+const SHORTCUTS: [(&str, &str); 4] = [
+    ("Ctrl+Alt+P", "toggle-timer"),
+    ("Ctrl+Alt+F", "start-focus"),
+    ("Ctrl+Alt+J", "next-task"),
+    ("Ctrl+Alt+R", "toggle-meeting"),
+];
 
 type CmdResult<T = ()> = Result<T, String>;
 
@@ -113,14 +119,34 @@ pub fn set_tray_status(app: AppHandle, status: String) -> CmdResult {
     }
 }
 
+/// Renvoie les raccourcis indisponibles ; échoue seulement si aucun n'a pu être enregistré.
 #[tauri::command(async)]
-pub fn set_global_shortcut(app: AppHandle, enabled: bool) -> CmdResult {
+pub fn set_global_shortcuts(app: AppHandle, enabled: bool) -> CmdResult<Vec<&'static str>> {
     let shortcuts = app.global_shortcut();
-    match (enabled, shortcuts.is_registered(TOGGLE_SHORTCUT)) {
-        (true, false) => shortcuts.register(TOGGLE_SHORTCUT).map_err(text),
-        (false, true) => shortcuts.unregister(TOGGLE_SHORTCUT).map_err(text),
-        _ => Ok(()),
+    let mut unavailable = Vec::new();
+    for (keys, _) in SHORTCUTS {
+        match (enabled, shortcuts.is_registered(keys)) {
+            (true, false) => {
+                if let Err(e) = shortcuts.register(keys) {
+                    eprintln!("Raccourci {keys} indisponible : {e}");
+                    unavailable.push(keys);
+                }
+            }
+            (false, true) => shortcuts.unregister(keys).map_err(text)?,
+            _ => {}
+        }
     }
+    if unavailable.len() == SHORTCUTS.len() {
+        return Err("aucun raccourci système disponible".into());
+    }
+    Ok(unavailable)
+}
+
+pub fn shortcut_command(pressed: &Shortcut) -> Option<&'static str> {
+    SHORTCUTS
+        .iter()
+        .find(|(keys, _)| keys.parse::<Shortcut>().is_ok_and(|s| s == *pressed))
+        .map(|(_, command)| *command)
 }
 
 #[tauri::command(async)]
@@ -175,4 +201,17 @@ pub fn cancel_quit(app: AppHandle, runtime: State<Runtime>) {
 #[tauri::command]
 pub fn finish_quit(app: AppHandle) {
     app.exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chaque_raccourci_declenche_sa_commande() {
+        for (keys, command) in SHORTCUTS {
+            assert_eq!(shortcut_command(&keys.parse().unwrap()), Some(command));
+        }
+        assert_eq!(shortcut_command(&"Ctrl+Alt+K".parse().unwrap()), None);
+    }
 }

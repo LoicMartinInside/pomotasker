@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { AppState, TaskStatus, TimerMode } from '../src/types.ts';
-import { migrateState, reducer, remainingSeconds, splitByDay, todayStats } from '../src/state.ts';
+import { migrateState, nextTask, reducer, remainingSeconds, splitByDay, todayStats } from '../src/state.ts';
 import { localDateKey } from '../src/utils/time.ts';
 
 // Données fictives au format v1 (ancienne version de l'application).
@@ -206,4 +206,65 @@ test('réglages de bureau : valeurs par défaut pour des données issues de la v
   assert.equal(s.settings.closeToTray, true);
   assert.equal(s.settings.globalShortcut, false);
   assert.equal(migrateState({ ...s, settings: { ...s.settings, closeToTray: false } }).settings.closeToTray, false);
+});
+
+test('tâche suivante : ordre affiché, retour au début, tâches terminées et autres projets ignorés', () => {
+  const s = fresh();
+  // Ordre brut t1, t3, t2 ; affiché t1, t2 (même US) puis t3.
+  const at = (activeTaskId: string | null, base = s): AppState => ({
+    ...base,
+    tasks: [base.tasks[0], base.tasks[2], base.tasks[1]],
+    timer: { ...base.timer, activeTaskId },
+  });
+  assert.equal(nextTask(at(null))?.id, 't1');
+  assert.equal(nextTask(at('t1'))?.id, 't2');
+  assert.equal(nextTask(at('t2'))?.id, 't3');
+  assert.equal(nextTask(at('t3'))?.id, 't1');
+  assert.equal(nextTask(at('t1', reducer(s, { type: 'TASK_TOGGLE_DONE', id: 't2', now: T0 })))?.id, 't3');
+  const filtered = at('t1');
+  filtered.ui = { ...filtered.ui, projectFilter: 'p1' };
+  assert.equal(nextTask(filtered), undefined);
+  filtered.tasks = filtered.tasks.map((t) => (t.id === 't3' ? { ...t, projectId: 'p1' } : t));
+  assert.equal(nextTask(filtered)?.id, 't3');
+  assert.equal(nextTask({ ...s, tasks: [s.tasks[0]], timer: { ...s.timer, activeTaskId: 't1' } }), undefined);
+});
+
+test('mise en focus : écourte la pause, sans effet en réunion, en focus ou sans tâche', () => {
+  assert.equal(reducer(fresh(), { type: 'FOCUS_START', now: T0 }).timer.endAt, null);
+  let s = run(fresh(), { type: 'TASK_SELECT', id: 't1', now: T0 }, { type: 'TIMER_SKIP', now: T0 }, { type: 'TIMER_START', now: T0 });
+  assert.equal(s.timer.mode, TimerMode.BREAK);
+  s = reducer(s, { type: 'FOCUS_START', now: T0 + 2 * MIN });
+  assert.equal(s.timer.mode, TimerMode.WORK);
+  assert.equal(s.timer.endAt, T0 + 27 * MIN);
+  assert.equal(s.sessions[0].kind, 'break');
+  assert.equal(s.sessions[0].duration, 120);
+  assert.equal(reducer(s, { type: 'FOCUS_START', now: T0 + 3 * MIN }), s);
+  const inMeeting = reducer(s, { type: 'MEETING_START', now: T0 + 4 * MIN, label: '' });
+  assert.equal(reducer(inMeeting, { type: 'FOCUS_START', now: T0 + 5 * MIN }), inMeeting);
+});
+
+test('terminer et passer à la suivante : le focus continue, chaque tâche a sa session', () => {
+  let s = run(fresh(), { type: 'TASK_SELECT', id: 't1', now: T0 }, { type: 'TIMER_START', now: T0 });
+  const { endAt } = s.timer;
+  s = reducer(s, { type: 'TASK_NEXT', now: T0 + 10 * MIN + 300 });
+  assert.equal(s.tasks.find((t) => t.id === 't1')!.status, TaskStatus.DONE);
+  assert.equal(s.tasks.find((t) => t.id === 't1')!.completed_cycles, 1);
+  assert.equal(s.sessions[0].taskId, 't1');
+  assert.equal(s.sessions[0].duration, 600);
+  assert.deepEqual([s.timer.activeTaskId, s.timer.sessionTaskId, s.timer.endAt], ['t2', 't2', endAt]);
+});
+
+test('terminer et passer à la suivante : minuteur arrêté, pause et dernière tâche', () => {
+  let s = run(fresh(), { type: 'TASK_NEXT', now: T0 });
+  assert.equal(s.timer.activeTaskId, 't1', 'sans tâche active : sélectionne la première');
+  assert.ok(s.tasks.every((t) => t.status !== TaskStatus.DONE));
+  s = reducer(s, { type: 'TASK_NEXT', now: T0 });
+  assert.deepEqual([s.timer.activeTaskId, s.timer.endAt], ['t2', null]);
+  s = run(s, { type: 'TIMER_SKIP', now: T0 }, { type: 'TIMER_START', now: T0 });
+  const { endAt } = s.timer;
+  s = reducer(s, { type: 'TASK_NEXT', now: T0 + MIN });
+  assert.deepEqual([s.timer.activeTaskId, s.timer.mode, s.timer.endAt], ['t3', TimerMode.BREAK, endAt]);
+  s = run(s, { type: 'FOCUS_START', now: T0 + 2 * MIN }, { type: 'TASK_NEXT', now: T0 + 3 * MIN });
+  assert.deepEqual([s.timer.activeTaskId, s.timer.endAt], [null, null], 'plus rien à faire : le focus s’arrête');
+  assert.ok(s.tasks.every((t) => t.status === TaskStatus.DONE));
 });
