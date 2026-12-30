@@ -2,6 +2,10 @@
 
 Minuteur Pomodoro relié à une liste de tâches, en application de bureau (Tauri 2, React, Rust). Cible principale : Windows ; Ubuntu est aussi pris en charge.
 
+## Installer
+
+Les installateurs Windows (`.exe`) et Linux (`.deb`, `.rpm`) sont sur la [page des releases](https://github.com/LoicMartinInside/pomotasker/releases).
+
 ## Développer
 
 Prérequis : Node 20+, Rust stable et les [dépendances système de Tauri](https://v2.tauri.app/start/prerequisites/).
@@ -12,7 +16,7 @@ npm run app          # application en développement, rechargement à chaud
 npm test             # logique métier (TypeScript)
 npm run test:rust    # persistance (Rust)
 npm run test:hooks   # hooks Claude Code (Python)
-npm run app:build    # installateur : .exe (NSIS) sous Windows, .deb sous Linux
+npm run app:build    # installateur : .exe (NSIS) sous Windows, .deb et .rpm sous Linux
 ```
 
 L'installateur se construit sur le système visé. Sous Windows, travaillez depuis une copie sur le disque Windows : `node_modules` et `target` ne se partagent pas avec WSL.
@@ -23,6 +27,12 @@ Sous WSL, si l'application met plus de 20 s à s'afficher, le portail de bureau 
 systemctl --user import-environment DISPLAY WAYLAND_DISPLAY
 systemctl --user reset-failed
 ```
+
+### Publier une version
+
+1. Changer la version : `npm version 0.2.0 --no-git-tag-version`, puis la même dans `src-tauri/tauri.conf.json` et `src-tauri/Cargo.toml`.
+2. Commiter, puis pousser le tag : `git tag v0.2.0 && git push origin main v0.2.0`.
+3. La CI construit les installateurs, vérifie qu'ils s'installent et démarrent, puis crée une release en brouillon : la relire et la publier sur GitHub.
 
 ## Données
 

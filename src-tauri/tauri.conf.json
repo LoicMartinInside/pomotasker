@@ -28,7 +28,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "deb"],
+    "targets": ["nsis", "deb", "rpm"],
     "category": "Productivity",
     "license": "CC0-1.0",
     "resources": {
