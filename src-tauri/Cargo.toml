@@ -2,6 +2,7 @@
 name = "pomotasker"
 version = "3.0.0"
 description = "Minuteur Pomodoro relié à une liste de tâches"
+license = "CC0-1.0"
 edition = "2021"
 rust-version = "1.82"
 

@@ -101,3 +101,9 @@ Détection d'absence et Google Agenda. Leurs champs restent dans le format de do
 
 - Sous Wayland, « toujours visible » et les raccourcis système dépendent de l'environnement de bureau.
 - Sous Linux, le clic gauche sur l'icône de notification n'ouvre pas la fenêtre : passer par le menu.
+
+## Licence
+
+PomoTasker est placé dans le domaine public sous [CC0 1.0](LICENSE) : vous pouvez l'utiliser, le modifier et le redistribuer sans condition.
+
+Les bibliothèques qu'il embarque gardent leur propre licence, listée dans [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt). Ce fichier est installé avec l'application et doit accompagner toute copie de l'exécutable. Après un changement de dépendance, le régénérer avec `npm run licenses`.
