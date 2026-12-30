@@ -41,6 +41,12 @@ Chaque jour, un bandeau propose de choisir les tâches du jour. Sont cochées d'
 
 Si la journée n'est pas planifiée à 9 h, une notification le rappelle, une fois par jour. L'heure se change, et le rappel se désactive, dans Réglages > Application.
 
+## Mails et messageries
+
+`M`, ou le bouton enveloppe, démarre la lecture des messages comme une réunion : le minuteur se met en pause et le temps est compté à part, sous « Messagerie ». Il figure aussi dans la feuille de temps.
+
+Au bout de 10 minutes, une notification demande si vous y êtes toujours. Dans la fenêtre ou la mini-fenêtre : « Oui » relance le délai, « Non, terminé » arrête maintenant et « Fini à … » arrête à l'heure de la question. Sans réponse, le temps continue et la question revient après le même délai, réglable dans Réglages > Minuteur.
+
 ## Suivre des générations IA
 
 Le minuteur suit votre attention, les générations avancent à côté. Le bouton robot d'une tâche, ou `G` pour la tâche active, lance une génération, puis la marque « à relire ». Le bandeau « Générations IA » permet aussi de la signaler bloquée ou d'arrêter le suivi.
@@ -82,6 +88,7 @@ Tous se changent, ou se retirent, dans Réglages > Raccourcis clavier. Ceux d'or
 | Confier la tâche en cours à l'IA (ou la relancer) et démarrer la suivante | `D` | `Ctrl+Alt+D` |
 | Lancer une génération IA sur la tâche active, puis la marquer à relire | `G` | – |
 | Entrer / sortir de réunion | `R` | `Ctrl+Alt+R` |
+| Ouvrir / quitter la messagerie | `M` | `Ctrl+Alt+M` |
 
 ## Architecture
 

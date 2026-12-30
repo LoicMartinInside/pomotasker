@@ -53,6 +53,7 @@ export const DEFAULT_SETTINGS: Settings = {
   planReminder: true,
   planReminderTime: '09:00',
   maxGenerations: 3,
+  messagesCheckMinutes: 10,
   aiNotifications: true,
   calendar: { autoMeeting: true, onlyAccepted: true, requireAttendees: true },
 };
@@ -159,6 +160,19 @@ export function planReminderDue(state: AppState, now: number): boolean {
     formatTimeHM(iso(now)) >= state.settings.planReminderTime &&
     state.tasks.some((t) => !t.archived && t.status !== TaskStatus.DONE)
   );
+}
+
+/** Heure (ms) de la prochaine question « toujours sur vos messages ? », ou null. */
+function messagesCheckAt(state: AppState): number | null {
+  const m = state.meeting;
+  const minutes = state.settings.messagesCheckMinutes;
+  if (m?.kind !== 'messages' || minutes === 0) return null;
+  return Date.parse(m.checkedAt ?? m.startAt) + minutes * 60_000;
+}
+
+export function messagesCheckDue(state: AppState, now: number): boolean {
+  const at = messagesCheckAt(state);
+  return at !== null && now >= at;
 }
 
 /**
@@ -307,7 +321,7 @@ function migrateSession(raw: Raw): WorkSession | null {
   if (!Number.isFinite(duration) || duration <= 0) return null;
   const session: WorkSession = {
     id: typeof raw.id === 'string' ? raw.id : crypto.randomUUID(),
-    kind: raw.kind === 'meeting' || raw.kind === 'break' || raw.kind === 'ai' ? raw.kind : 'focus',
+    kind: ['meeting', 'messages', 'break', 'ai'].includes(raw.kind) ? raw.kind : 'focus',
     taskId: raw.taskId || undefined,
     taskTitle: typeof raw.taskTitle === 'string' ? raw.taskTitle : '',
     usId: raw.usId || undefined,
@@ -402,6 +416,7 @@ export function migrateState(raw: unknown): AppState {
     planReminder: bool(rs.planReminder, D.planReminder),
     planReminderTime: TIME_RE.test(rs.planReminderTime) ? rs.planReminderTime : D.planReminderTime,
     maxGenerations: clampInt(rs.maxGenerations, 0, 20, D.maxGenerations),
+    messagesCheckMinutes: clampInt(rs.messagesCheckMinutes, 0, 120, D.messagesCheckMinutes),
     aiNotifications: bool(rs.aiNotifications, D.aiNotifications),
     calendar: {
       autoMeeting: bool(rc.autoMeeting, D.calendar.autoMeeting),
@@ -442,8 +457,12 @@ export function migrateState(raw: unknown): AppState {
 
   let meeting: MeetingState | null = null;
   if (r.meeting && typeof r.meeting.startAt === 'string') {
+    const date = (v: unknown) => (typeof v === 'string' && !Number.isNaN(Date.parse(v)) ? v : undefined);
     meeting = {
+      kind: r.meeting.kind === 'messages' ? 'messages' : 'meeting',
       startAt: r.meeting.startAt,
+      checkedAt: date(r.meeting.checkedAt),
+      askedAt: date(r.meeting.askedAt),
       label: String(r.meeting.label ?? ''),
       eventId: typeof r.meeting.eventId === 'string' ? r.meeting.eventId : undefined,
       endAt: typeof r.meeting.endAt === 'string' ? r.meeting.endAt : undefined,
@@ -493,10 +512,12 @@ export type Action =
   | { type: 'FOCUS_START'; now: number }
   | { type: 'START_PHASE_NOW'; now: number }
   | { type: 'PROMPT_TASK_DONE'; taskId: string; now: number }
-  | { type: 'MEETING_START'; now: number; label: string; eventId?: string; endAt?: string }
+  | { type: 'MEETING_START'; now: number; label: string; kind?: MeetingState['kind']; eventId?: string; endAt?: string }
   | { type: 'MEETING_STOP'; now: number; dismiss?: boolean }
   | { type: 'MEETING_CANCEL'; dismiss?: boolean }
   | { type: 'MEETING_LABEL'; label: string }
+  | { type: 'MESSAGES_ASK'; now: number }
+  | { type: 'MESSAGES_CONTINUE'; now: number }
   | { type: 'IDLE_DISCARD'; idleStart: number; now: number }
   | { type: 'TASK_ADD'; title: string; estimated: number; now: number; projectId?: string; dueDate?: string }
   | { type: 'TASK_ADD_GROUP'; usId: string; now: number; projectId?: string }
@@ -753,11 +774,13 @@ export function reducer(state: AppState, action: Action): AppState {
     }
 
     case 'MEETING_START': {
-      if (state.meeting) return state;
-      const s = pauseTimer(state, action.now);
+      const kind = action.kind ?? 'meeting';
+      if (state.meeting?.kind === kind) return state;
+      // Passage direct de la messagerie à une réunion, ou l'inverse : l'activité en cours est enregistrée.
+      const s = pauseTimer(reducer(state, { type: 'MEETING_STOP', now: action.now }), action.now);
       return {
         ...s,
-        meeting: { startAt: iso(action.now), label: action.label, eventId: action.eventId, endAt: action.endAt },
+        meeting: { kind, startAt: iso(action.now), label: action.label, eventId: action.eventId, endAt: action.endAt },
       };
     }
 
@@ -770,8 +793,8 @@ export function reducer(state: AppState, action: Action): AppState {
           ? [
               {
                 id: crypto.randomUUID(),
-                kind: 'meeting' as const,
-                taskTitle: m.label.trim() || 'Réunion',
+                kind: m.kind,
+                taskTitle: m.label.trim() || (m.kind === 'messages' ? 'Messagerie' : 'Réunion'),
                 calendarEventId: m.eventId,
                 startTime: m.startAt,
                 endTime: iso(action.now),
@@ -792,6 +815,19 @@ export function reducer(state: AppState, action: Action): AppState {
 
     case 'MEETING_LABEL':
       return state.meeting ? { ...state, meeting: { ...state.meeting, label: action.label } } : state;
+
+    case 'MESSAGES_ASK': {
+      // Sans réponse, la question est reposée après le même délai, mais garde sa première heure.
+      const due = messagesCheckAt(state);
+      if (due === null || action.now < due) return state;
+      const meeting = state.meeting!;
+      return { ...state, meeting: { ...meeting, askedAt: meeting.askedAt ?? iso(due), checkedAt: iso(action.now) } };
+    }
+
+    case 'MESSAGES_CONTINUE':
+      return state.meeting?.kind === 'messages'
+        ? { ...state, meeting: { ...state.meeting, askedAt: undefined, checkedAt: iso(action.now) } }
+        : state;
 
     case 'IDLE_DISCARD': {
       // Retire la période d'absence [idleStart, now] des sessions de focus.
@@ -1132,7 +1168,7 @@ export function reducer(state: AppState, action: Action): AppState {
 
 /** Secondes par type de session pour un jour donné (sessions découpées à minuit). */
 export function dayTotals(sessions: WorkSession[], day: string) {
-  const totals = { focus: 0, meeting: 0, break: 0, ai: 0 };
+  const totals = { focus: 0, meeting: 0, messages: 0, break: 0, ai: 0 };
   for (const s of sessions) {
     for (const [d, secs] of splitByDay(s)) if (d === day) totals[s.kind] += secs;
   }

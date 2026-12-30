@@ -30,7 +30,7 @@ test('combinaisons refusées : déjà prises, ou trop courantes pour être retir
 
 test('les raccourcis d’origine sont valides et sans doublon', () => {
   assert.deepEqual(migrateShortcuts(undefined), DEFAULT_SHORTCUTS);
-  assert.equal(globalBindings(DEFAULT_SHORTCUTS).length, 5);
+  assert.equal(globalBindings(DEFAULT_SHORTCUTS).length, 6);
 });
 
 test('raccourcis enregistrés : choix et retraits conservés, valeurs incorrectes remplacées', () => {

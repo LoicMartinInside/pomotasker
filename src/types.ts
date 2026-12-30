@@ -59,7 +59,7 @@ export interface TaskTemplate {
 }
 
 /** « ai » : temps de génération d'une IA, parallèle au temps de travail et jamais additionné avec lui. */
-export type SessionKind = 'focus' | 'meeting' | 'break' | 'ai';
+export type SessionKind = 'focus' | 'meeting' | 'messages' | 'break' | 'ai';
 
 export interface WorkSession {
   id: string;
@@ -122,6 +122,8 @@ export interface Settings {
   planReminderTime: string;
   /** Générations IA simultanées au-delà desquelles un avertissement s'affiche (0 = aucun). */
   maxGenerations: number;
+  /** Minutes de messagerie avant de demander si elle continue (0 = jamais). */
+  messagesCheckMinutes: number;
   /** Notification quand une session Claude Code attend une réponse. */
   aiNotifications: boolean;
   calendar: CalendarSettings;
@@ -141,8 +143,14 @@ export interface TimerState {
   sessionTaskId: string | null;
 }
 
+/** Activité hors tâches en cours : réunion, ou lecture des mails et messageries. */
 export interface MeetingState {
+  kind: 'meeting' | 'messages';
   startAt: string;
+  /** Messagerie : dernière question ou réponse « toujours dessus ? ». */
+  checkedAt?: string;
+  /** Messagerie : heure de la première question restée sans réponse. */
+  askedAt?: string;
   label: string;
   /** Renseignés quand la réunion a été démarrée depuis l'agenda. */
   eventId?: string;

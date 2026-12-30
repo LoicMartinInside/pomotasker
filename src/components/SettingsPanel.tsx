@@ -120,6 +120,7 @@ export function SettingsPanel({ settings, templates, projects, dispatch, onCaptu
           )}
           <NumberField title="Objectif quotidien (0 = aucun)" value={settings.dailyGoal} min={0} max={30} onChange={(v) => set({ dailyGoal: v })} />
           <NumberField title="Générations IA simultanées (0 = sans limite)" value={settings.maxGenerations} min={0} max={20} onChange={(v) => set({ maxGenerations: v })} />
+          <NumberField title="Relance messagerie (min, 0 = jamais)" value={settings.messagesCheckMinutes} min={0} max={120} onChange={(v) => set({ messagesCheckMinutes: v })} />
         </div>
       </Section>
 

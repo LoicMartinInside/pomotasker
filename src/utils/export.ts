@@ -30,7 +30,7 @@ export function exportCSV(state: AppState): Promise<boolean> {
     ['Type', 'Date', 'Début', 'Fin', 'Durée (h)', 'Durée (min)', 'Tâche / libellé', 'US', 'Projet', 'Pomodoro complet'],
   ];
   const projectName = (id?: string) => state.projects.find((p) => p.id === id)?.name ?? '';
-  const KIND = { focus: 'Focus', meeting: 'Réunion', break: 'Pause', ai: 'IA' } as const;
+  const KIND = { focus: 'Focus', meeting: 'Réunion', messages: 'Messagerie', break: 'Pause', ai: 'IA' } as const;
   for (const s of [...state.sessions].reverse()) {
     rows.push([
       KIND[s.kind],
@@ -67,6 +67,7 @@ export function exportCSV(state: AppState): Promise<boolean> {
 export interface TimesheetRow {
   key: string;
   label: string;
+  /** Réunions ou messagerie, affichées après les tâches. */
   isMeeting: boolean;
   perDay: Record<string, number>; // secondes
   total: number;
@@ -75,7 +76,7 @@ export interface TimesheetRow {
 export type TimesheetGrouping = 'us' | 'project';
 
 /**
- * Agrège le temps de travail (focus + réunions, hors pauses et générations IA) par jour,
+ * Agrège le temps de travail (focus, réunions et messagerie, hors pauses et générations IA) par jour,
  * par US / tâche isolée ou par projet. Les sessions qui passent minuit sont réparties.
  */
 export function buildTimesheet(
@@ -93,6 +94,9 @@ export function buildTimesheet(
     if (s.kind === 'meeting') {
       key = '__meeting';
       label = 'Réunions';
+    } else if (s.kind === 'messages') {
+      key = '__messages';
+      label = 'Messagerie';
     } else if (grouping === 'project') {
       const project = projects.find((p) => p.id === s.projectId);
       key = project ? `p:${project.id}` : '__none';
@@ -106,7 +110,7 @@ export function buildTimesheet(
     }
     for (const [day, secs] of splitByDay(s)) {
       if (!daySet.has(day)) continue;
-      const row = rows.get(key) ?? { key, label, isMeeting: s.kind === 'meeting', perDay: {}, total: 0 };
+      const row = rows.get(key) ?? { key, label, isMeeting: s.kind !== 'focus', perDay: {}, total: 0 };
       row.perDay[day] = (row.perDay[day] ?? 0) + secs;
       row.total += secs;
       rows.set(key, row);

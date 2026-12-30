@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { AiReport, AppState, TaskStatus, TimerMode } from '../src/types.ts';
-import { dayInView, generationCounts, generationSummary, migrateState, nextGenerationState, nextTask, planReminderDue, reducer, remainingSeconds, splitByDay, suggestedForDay, todayStats, waitingTasks } from '../src/state.ts';
+import { dayInView, generationCounts, generationSummary, messagesCheckDue, migrateState, nextGenerationState, nextTask, planReminderDue, reducer, remainingSeconds, splitByDay, suggestedForDay, todayStats, waitingTasks } from '../src/state.ts';
 import { localDateKey } from '../src/utils/time.ts';
 
 // Données fictives au format v1 (ancienne version de l'application).
@@ -528,4 +528,46 @@ test('tâche terminée : un nouveau prompt de la même session va à la tâche a
   let s = run(twoSessions(), sync(T0 + 2 * MIN, report('s2', 'review', T0 + 2 * MIN, T0 + MIN)), { type: 'TASK_TOGGLE_DONE', id: 't2', now: T0 + 3 * MIN });
   s = run(s, { type: 'TASK_SELECT', id: 't3', now: T0 + 3 * MIN }, sync(T0 + 4 * MIN, report('s2', 'running', T0 + 4 * MIN)));
   assert.equal(linkOf(s, 's2')?.taskId, 't3');
+});
+
+// --- Messagerie ---
+
+const reading = () => reducer(fresh(), { type: 'MEETING_START', kind: 'messages', label: '', now: T0 });
+const recorded = (s: AppState, kind: string) => s.sessions.filter((x) => x.kind === kind && x.startTime >= new Date(T0).toISOString()).map((x) => x.duration / 60);
+
+test('messagerie : met le focus en pause et compte son temps à part', () => {
+  let s = run(fresh(), { type: 'TASK_SELECT', id: 't1', now: T0 }, { type: 'TIMER_START', now: T0 });
+  s = run(s, { type: 'MEETING_START', kind: 'messages', label: '', now: T0 + 5 * MIN }, { type: 'MEETING_STOP', now: T0 + 12 * MIN });
+  assert.deepEqual([recorded(s, 'focus'), recorded(s, 'messages')], [[5], [7]]);
+  assert.equal(s.sessions[0].taskTitle, 'Messagerie');
+  assert.equal(todayStats(s, T0 + 12 * MIN).messages, 7 * 60);
+  assert.equal(migrateState(JSON.parse(JSON.stringify(s))).sessions[0].kind, 'messages');
+});
+
+test('messagerie : question après 10 min, reposée après 10 min avec ou sans réponse', () => {
+  let s = reading();
+  assert.equal(messagesCheckDue(s, T0 + 10 * MIN - 1), false);
+  assert.equal(messagesCheckDue(s, T0 + 10 * MIN), true);
+  s = reducer(s, { type: 'MESSAGES_ASK', now: T0 + 10 * MIN });
+  assert.equal(messagesCheckDue(s, T0 + 10 * MIN), false, 'une seule notification');
+  const ignored = reducer(s, { type: 'MESSAGES_ASK', now: T0 + 20 * MIN });
+  assert.equal(ignored.meeting?.askedAt, new Date(T0 + 10 * MIN).toISOString(), 'heure de la première question');
+  assert.deepEqual(recorded(reducer(ignored, { type: 'MEETING_STOP', now: Date.parse(ignored.meeting!.askedAt!) }), 'messages'), [10]);
+  const yes = reducer(s, { type: 'MESSAGES_CONTINUE', now: T0 + 12 * MIN });
+  assert.equal(yes.meeting?.askedAt, undefined);
+  assert.deepEqual([messagesCheckDue(yes, T0 + 21 * MIN), messagesCheckDue(yes, T0 + 22 * MIN)], [false, true]);
+  const reopened = reducer(migrateState(JSON.parse(JSON.stringify(reading()))), { type: 'MESSAGES_ASK', now: T0 + 300 * MIN });
+  assert.equal(reopened.meeting?.askedAt, new Date(T0 + 10 * MIN).toISOString(), 'application fermée entre-temps');
+});
+
+test('messagerie : jamais de question en réunion ni si le délai vaut 0', () => {
+  const meeting = reducer(fresh(), { type: 'MEETING_START', label: '', now: T0 });
+  assert.equal(messagesCheckDue(meeting, T0 + 60 * MIN), false);
+  assert.equal(messagesCheckDue(reducer(reading(), { type: 'SETTINGS_UPDATE', patch: { messagesCheckMinutes: 0 } }), T0 + 60 * MIN), false);
+});
+
+test('passer de la messagerie à une réunion enregistre la première', () => {
+  const s = reducer(reading(), { type: 'MEETING_START', label: '', now: T0 + 4 * MIN });
+  assert.equal(s.meeting?.kind, 'meeting');
+  assert.deepEqual(recorded(s, 'messages'), [4]);
 });

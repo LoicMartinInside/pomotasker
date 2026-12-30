@@ -20,6 +20,7 @@ import {
   generationCounts,
   generationSummary,
   isRunning,
+  messagesCheckDue,
   migrateState,
   nextGenerationState,
   nextTask,
@@ -33,13 +34,13 @@ import {
   todayStats,
   waitingTasks,
 } from './state';
-import { AiLink, Task, TaskStatus, TimerMode } from './types';
+import { AiLink, MeetingState, Task, TaskStatus, TimerMode } from './types';
 import { logError, MiniAction, native, sendToMini, subscribe } from './native';
 import { comboFromEvent, formatCombo, globalBindings, SHORTCUT_ACTIONS, withShortcut } from './shortcuts';
 import { usePersistence } from './hooks/usePersistence';
 import { playSound, unlockAudio } from './utils/alerts';
 import { exportCSV, exportJSON } from './utils/export';
-import { formatClock, localDateKey } from './utils/time';
+import { formatClock, formatDuration, localDateKey } from './utils/time';
 import { TimerCard, TimerView } from './components/TimerCard';
 import type { MiniSnapshot } from './components/MiniApp';
 import { Generations } from './components/Generations';
@@ -205,6 +206,21 @@ export default function App() {
     }
   });
 
+  // --- Messagerie : toujours dessus ? ---
+  const messagesDue = ready && messagesCheckDue(state, now);
+  useEffect(() => {
+    if (!messagesDue || !meeting) return;
+    const t = Date.now();
+    dispatch({ type: 'MESSAGES_ASK', now: t });
+    if (settings.soundEnabled) playSound(settings.soundId, settings.volume);
+    const elapsed = formatDuration((t - Date.parse(meeting.startAt)) / 1000);
+    void native
+      .notify('Toujours sur vos messages ?', `Vous y êtes depuis ${elapsed}. Répondez dans PomoTasker.`)
+      .catch(logError('Notification impossible'));
+    // Une notification par échéance : seul le passage à « due » compte.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messagesDue]);
+
   // --- Rappel de planification ---
   const reminderDue = ready && planReminderDue(state, now);
   useEffect(() => {
@@ -218,7 +234,7 @@ export default function App() {
   // --- Titre de la fenêtre et infobulle de la zone de notification ---
   const statusText =
     meetingElapsed !== null
-      ? `(Réunion ${formatClock(meetingElapsed)}) PomoTasker`
+      ? `(${meeting?.kind === 'messages' ? 'Messagerie' : 'Réunion'} ${formatClock(meetingElapsed)}) PomoTasker`
       : running
         ? `(${formatClock(remaining)}) ${timer.mode !== TimerMode.WORK ? 'Pause' : current ? taskLabel(current) : 'Focus'}`
         : 'PomoTasker';
@@ -276,7 +292,10 @@ export default function App() {
 
   /** Contrairement à toggleTimer, ne met jamais en pause et écourte une pause en cours. */
   const startFocus = (report: (message: string) => void = showError) => {
-    if (meeting) return report('Réunion en cours : terminez-la avant de lancer un focus.');
+    if (meeting) {
+      const activity = meeting.kind === 'messages' ? 'Messagerie' : 'Réunion';
+      return report(`${activity} en cours : terminez-la avant de lancer un focus.`);
+    }
     if (!current) return report('Sélectionnez une tâche avant de commencer !');
     if (current.status === TaskStatus.DONE) return report('Cette tâche est déjà terminée !');
     if (running && timer.mode === TimerMode.WORK) return;
@@ -307,9 +326,16 @@ export default function App() {
     return message;
   };
 
-  const toggleMeeting = () => {
-    if (meeting) dispatch({ type: 'MEETING_STOP', now: Date.now() });
-    else dispatch({ type: 'MEETING_START', now: Date.now(), label: '' });
+  /** Démarre ou termine l'activité ; si l'autre est en cours, on passe de l'une à l'autre. */
+  const toggleActivity = (kind: MeetingState['kind']) => {
+    if (meeting?.kind === kind) dispatch({ type: 'MEETING_STOP', now: Date.now() });
+    else dispatch({ type: 'MEETING_START', kind, now: Date.now(), label: '' });
+  };
+  const toggleMeeting = () => toggleActivity('meeting');
+  const toggleMessages = () => toggleActivity('messages');
+  const continueMessages = () => dispatch({ type: 'MESSAGES_CONTINUE', now: Date.now() });
+  const stopMessagesWhenAsked = () => {
+    if (meeting?.askedAt) dispatch({ type: 'MEETING_STOP', now: Date.parse(meeting.askedAt) });
   };
 
   const selectTask = (task: Task) => {
@@ -427,7 +453,11 @@ export default function App() {
     }
     if (command === 'toggle-meeting') {
       toggleMeeting();
-      confirm(meeting ? 'Réunion terminée.' : 'Réunion démarrée.');
+      confirm(meeting?.kind === 'meeting' ? 'Réunion terminée.' : 'Réunion démarrée.');
+    }
+    if (command === 'toggle-messages') {
+      toggleMessages();
+      confirm(meeting?.kind === 'messages' ? 'Messagerie terminée.' : 'Messagerie démarrée.');
     }
   };
   useEffect(() => subscribe<string>('app:command', (c) => commandRef.current(c)), []);
@@ -441,6 +471,8 @@ export default function App() {
     error,
     meetingElapsed,
     meetingLabel: meeting?.label ?? '',
+    meetingKind: meeting?.kind ?? 'meeting',
+    messagesAskedAt: meeting?.askedAt ?? null,
     workDuration: settings.workDuration,
     cyclesSinceLongBreak: timer.cyclesSinceLongBreak,
     longBreakInterval: settings.longBreakInterval,
@@ -464,6 +496,9 @@ export default function App() {
     if (a.type === 'toggle') remoteToggle();
     if (a.type === 'skip' && !meeting) dispatch({ type: 'TIMER_SKIP', now: Date.now() });
     if (a.type === 'meeting') toggleMeeting();
+    if (a.type === 'messages') toggleMessages();
+    if (a.type === 'messages-continue') continueMessages();
+    if (a.type === 'messages-stop-asked') stopMessagesWhenAsked();
     if (a.type === 'label') dispatch({ type: 'MEETING_LABEL', label: a.label });
   };
   useEffect(() => subscribe<MiniAction>('mini:action', (a) => miniRef.current(a)), []);
@@ -505,6 +540,8 @@ export default function App() {
         return toggleGeneration(current);
       case 'toggle-meeting':
         return toggleMeeting();
+      case 'toggle-messages':
+        return toggleMessages();
       case 'skip-phase':
         if (!meeting) dispatch({ type: 'TIMER_SKIP', now: Date.now() });
         return;
@@ -533,6 +570,9 @@ export default function App() {
       onReset={() => dispatch({ type: 'TIMER_RESET', now: Date.now() })}
       onSkip={() => dispatch({ type: 'TIMER_SKIP', now: Date.now() })}
       onMeeting={toggleMeeting}
+      onMessages={toggleMessages}
+      onMessagesContinue={continueMessages}
+      onMessagesStopAsked={stopMessagesWhenAsked}
       onMeetingLabel={(label) => dispatch({ type: 'MEETING_LABEL', label })}
     />
   );

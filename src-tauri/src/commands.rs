@@ -204,7 +204,7 @@ pub async fn toggle_mini(app: AppHandle, force_open: bool) -> CmdResult {
     }
     WebviewWindowBuilder::new(&app, "mini", WebviewUrl::App("index.html#mini".into()))
         .title("PomoTasker – mini")
-        .inner_size(340.0, 316.0)
+        .inner_size(340.0, 332.0)
         .resizable(false)
         .maximizable(false)
         .decorations(false)

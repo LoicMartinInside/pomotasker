@@ -13,7 +13,7 @@ export function MiniApp() {
   const [snapshot, setSnapshot] = useState<MiniSnapshot | null>(null);
   // Libellé saisi ici, conservé localement pour que l'aller-retour ne déplace pas le curseur.
   const [label, setLabel] = useState<string | null>(null);
-  const inMeeting = snapshot ? snapshot.view.meetingElapsed !== null : false;
+  const activity = snapshot && snapshot.view.meetingElapsed !== null ? snapshot.view.meetingKind : null;
 
   const send = (action: MiniAction) => void sendToMain(action).catch(logError('Action de la mini-fenêtre perdue'));
 
@@ -32,7 +32,7 @@ export function MiniApp() {
     const id = setInterval(ask, 300);
     return () => clearInterval(id);
   }, [snapshot]);
-  useEffect(() => setLabel(null), [inMeeting]);
+  useEffect(() => setLabel(null), [activity]);
 
   return (
     <div className="h-screen bg-zinc-950 text-zinc-100 font-sans p-3 overflow-hidden select-none">
@@ -58,6 +58,9 @@ export function MiniApp() {
           onReset={() => {}}
           onSkip={() => send({ type: 'skip' })}
           onMeeting={() => send({ type: 'meeting' })}
+          onMessages={() => send({ type: 'messages' })}
+          onMessagesContinue={() => send({ type: 'messages-continue' })}
+          onMessagesStopAsked={() => send({ type: 'messages-stop-asked' })}
           onMeetingLabel={(value) => {
             setLabel(value);
             send({ type: 'label', label: value });
