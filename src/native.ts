@@ -6,6 +6,8 @@ export const native = {
   loadState: () => invoke<string | null>('load_state'),
   saveState: (json: string) => invoke<void>('save_state', { json }),
   backupNow: () => invoke<void>('backup_now'),
+  /** Sessions Claude Code connues (voir hooks/claude_code.py). */
+  aiSessions: () => invoke<unknown[]>('ai_sessions'),
   /** false si l'utilisateur annule. */
   exportFile: (filename: string, content: string) => invoke<boolean>('export_file', { filename, content }),
   confirm: (message: string, okLabel: string) => invoke<boolean>('confirm_dialog', { message, okLabel }),

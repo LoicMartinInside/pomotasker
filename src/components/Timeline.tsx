@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { Clock, Coffee, Pencil, Plus, Trash2, Users } from 'lucide-react';
+import { Bot, Clock, Coffee, Pencil, Plus, Trash2, Users } from 'lucide-react';
 import { native } from '../native';
-import { Action, splitByDay, taskLabel, todayStats } from '../state';
+import { Action, generationCounts, splitByDay, taskLabel, todayStats } from '../state';
 import { AppState, SessionKind, Task, WorkSession } from '../types';
 import {
   addDays,
@@ -25,6 +25,7 @@ const KIND_STYLE = {
   focus: { color: 'text-emerald-500', label: 'Focus' },
   meeting: { color: 'text-amber-500', label: 'Réunion' },
   break: { color: 'text-blue-500', label: 'Pause' },
+  ai: { color: 'text-violet-500', label: 'IA' },
 } as const;
 
 type Range = 1 | 7 | 14;
@@ -49,10 +50,12 @@ function SessionForm(props: {
   const init = props.initial;
   const [kind, setKind] = useState<SessionKind>(init?.kind ?? 'focus');
   const [taskId, setTaskId] = useState(init?.taskId ?? props.tasks[0]?.id ?? '');
-  const [label, setLabel] = useState(init && init.kind !== 'focus' ? init.taskTitle : '');
+  const [label, setLabel] = useState(init && init.kind !== 'focus' && init.kind !== 'ai' ? init.taskTitle : '');
   const [start, setStart] = useState(toDateTimeLocal(init?.startTime ?? new Date(now.getTime() - 25 * 60_000).toISOString()));
   const [end, setEnd] = useState(toDateTimeLocal(init?.endTime ?? now.toISOString()));
   const [error, setError] = useState<string | null>(null);
+
+  const hasTask = kind === 'focus' || kind === 'ai';
 
   const save = () => {
     const s = fromDateTimeLocal(start);
@@ -62,7 +65,7 @@ function SessionForm(props: {
     if (duration <= 0) return setError('La fin doit être après le début.');
     if (duration > 12 * 3600) return setError('Une session ne peut pas dépasser 12 h.');
     let session: WorkSession;
-    if (kind === 'focus') {
+    if (hasTask) {
       const task = props.tasks.find((t) => t.id === taskId);
       if (!task && !init?.taskTitle) return setError('Choisissez une tâche.');
       session = {
@@ -76,7 +79,7 @@ function SessionForm(props: {
         startTime: s,
         endTime: e,
         duration,
-        completedPomodoro: init?.completedPomodoro,
+        completedPomodoro: kind === 'focus' ? init?.completedPomodoro : undefined,
       };
     } else {
       session = {
@@ -93,7 +96,7 @@ function SessionForm(props: {
   };
 
   const field = 'bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:border-emerald-500/50';
-  const deletedTask = init?.kind === 'focus' && init.taskId && !props.tasks.some((t) => t.id === init.taskId);
+  const deletedTask = (init?.kind === 'focus' || init?.kind === 'ai') && init.taskId && !props.tasks.some((t) => t.id === init.taskId);
 
   return (
     <div className="p-4 bg-zinc-900/60 border border-zinc-700 rounded-2xl space-y-3">
@@ -102,8 +105,9 @@ function SessionForm(props: {
           <option value="focus">Focus</option>
           <option value="meeting">Réunion</option>
           <option value="break">Pause</option>
+          <option value="ai">IA</option>
         </select>
-        {kind === 'focus' ? (
+        {hasTask ? (
           <select value={deletedTask ? '' : taskId} onChange={(e) => setTaskId(e.target.value)} className={`${field} flex-grow min-w-0`}>
             {deletedTask && <option value="">{init!.taskTitle} (supprimée)</option>}
             {props.tasks.map((t) => (
@@ -149,7 +153,7 @@ export function Timeline({ state, now, dispatch, isLight }: Props) {
   }, [range, localDateKey(now)]);
 
   const chartData = useMemo(() => {
-    const data = new Map(days.map((d) => [d, { focus: 0, meeting: 0, break: 0 }]));
+    const data = new Map(days.map((d) => [d, { focus: 0, meeting: 0, break: 0, ai: 0 }]));
     for (const s of state.sessions) {
       // Une session qui passe minuit est répartie sur les deux jours.
       for (const [day, secs] of splitByDay(s)) {
@@ -160,11 +164,12 @@ export function Timeline({ state, now, dispatch, isLight }: Props) {
     return days.map((d) => {
       const [, m, day] = d.split('-');
       const v = data.get(d)!;
-      return { name: `${day}/${m}`, focus: Math.round(v.focus), meeting: Math.round(v.meeting), break: Math.round(v.break) };
+      return { name: `${day}/${m}`, focus: Math.round(v.focus), meeting: Math.round(v.meeting), break: Math.round(v.break), ai: Math.round(v.ai) };
     });
   }, [days, state.sessions]);
 
   const stats = todayStats(state, now);
+  const generating = generationCounts(state.tasks).running;
   const daySet = new Set(days);
   const [kindFilter, setKindFilter] = useState<'all' | SessionKind>('all');
   const rangeSessions = state.sessions.filter(
@@ -177,10 +182,15 @@ export function Timeline({ state, now, dispatch, isLight }: Props) {
     <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="space-y-8">
       <div>
         <h3 className="text-[10px] font-bold uppercase tracking-widest text-zinc-500 mb-3">Récapitulatif du jour</h3>
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
           <Stat label="Focus" value={formatDuration(stats.focus)} />
           <Stat label="Réunions" value={formatDuration(stats.meeting)} />
           <Stat label="Pauses" value={formatDuration(stats.break)} />
+          <Stat
+            label="Temps IA"
+            value={formatDuration(stats.ai)}
+            sub={generating ? `+ ${generating} en cours, à compter une fois finie${generating > 1 ? 's' : ''}` : undefined}
+          />
           <Stat
             label="Pomodoros complets"
             value={stats.goal ? `${stats.pomodoros} / ${stats.goal}` : String(stats.pomodoros)}
@@ -232,6 +242,8 @@ export function Timeline({ state, now, dispatch, isLight }: Props) {
               <Bar dataKey="focus" name="Focus" stackId="a" fill="#10b981" />
               <Bar dataKey="meeting" name="Réunion" stackId="a" fill="#f59e0b" />
               <Bar dataKey="break" name="Pause" stackId="a" fill="#3b82f6" radius={[4, 4, 0, 0]} />
+              {/* Barre séparée : ce temps se déroule en parallèle du reste. */}
+              <Bar dataKey="ai" name="IA" stackId="b" fill="#8b5cf6" radius={[4, 4, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -253,6 +265,7 @@ export function Timeline({ state, now, dispatch, isLight }: Props) {
               <option value="focus">Focus</option>
               <option value="meeting">Réunions</option>
               <option value="break">Pauses</option>
+              <option value="ai">IA</option>
             </select>
           </div>
           <button
@@ -297,6 +310,7 @@ export function Timeline({ state, now, dispatch, isLight }: Props) {
                   <span className="text-sm font-medium text-zinc-200 truncate flex items-center gap-2">
                     {s.kind === 'meeting' && <Users className="w-3.5 h-3.5 text-amber-500 flex-shrink-0" />}
                     {s.kind === 'break' && <Coffee className="w-3.5 h-3.5 text-blue-500 flex-shrink-0" />}
+                    {s.kind === 'ai' && <Bot className="w-3.5 h-3.5 text-violet-500 flex-shrink-0" />}
                     {s.taskTitle}
                   </span>
                   <span className="text-[10px] text-zinc-500">

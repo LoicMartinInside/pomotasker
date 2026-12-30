@@ -20,18 +20,23 @@ import {
   activeTask as selectActiveTask,
   createInitialState,
   dayInView,
+  generationCounts,
+  generationSummary,
   isRunning,
   migrateState,
+  nextGenerationState,
   nextTask,
   OVERDUE_GRACE_MS,
+  parseAiReport,
   phaseSeconds,
   planReminderDue,
   reducer,
   remainingSeconds,
   taskLabel,
   todayStats,
+  waitingTasks,
 } from './state';
-import { Task, TaskStatus, TimerMode } from './types';
+import { AiLink, Task, TaskStatus, TimerMode } from './types';
 import { logError, MiniAction, native, sendToMini, subscribe } from './native';
 import { usePersistence } from './hooks/usePersistence';
 import { playSound, unlockAudio } from './utils/alerts';
@@ -39,6 +44,7 @@ import { exportCSV, exportJSON } from './utils/export';
 import { formatClock, localDateKey } from './utils/time';
 import { TimerCard, TimerView } from './components/TimerCard';
 import type { MiniSnapshot } from './components/MiniApp';
+import { Generations } from './components/Generations';
 import { DayPlanner } from './components/DayPlanner';
 import { SettingsPanel } from './components/SettingsPanel';
 import { TaskForm } from './components/TaskForm';
@@ -50,6 +56,10 @@ import { CompletionPrompt, Toast, ToastData } from './components/Overlays';
 const Timeline = lazy(() => import('./components/Timeline').then((m) => ({ default: m.Timeline })));
 
 const PROMPT_SECONDS = 10;
+/** Délai avant de signaler une session bloquée : une réponse immédiate ne déclenche pas de notification. */
+const AI_NOTICE_DELAY_MS = 6000;
+/** Un blocage plus ancien (application fermée entre-temps) n'est plus signalé. */
+const AI_NOTICE_MAX_MS = 60_000;
 type Tab = 'tasks' | 'timeline' | 'timesheet';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'tasks', label: 'Tâches' },
@@ -90,6 +100,8 @@ export default function App() {
   const remaining = remainingSeconds(state, now);
   const current = selectActiveTask(state);
   const { settings, timer, meeting } = state;
+  const generations = generationCounts(state.tasks);
+  const generationsText = generationSummary(generations);
   const meetingElapsed = meeting ? Math.max(0, Math.floor((now - Date.parse(meeting.startAt)) / 1000)) : null;
   const theme = useResolvedTheme(settings.theme);
 
@@ -114,7 +126,14 @@ export default function App() {
 
   // --- Horloge ---
   // L'intervalle rend l'affichage fluide ; l'horloge native prend le relais quand la fenêtre est masquée.
-  const clockActive = running || !!meeting || !!prompt;
+  const noticed = useRef(new Set<string>());
+  const noticeKey = (l: AiLink) => `${l.id}:${l.at}`;
+  const awaitingNotice = settings.aiNotifications
+    ? state.aiLinks.filter(
+        (l) => l.status === 'linked' && l.state === 'blocked' && now - l.at < AI_NOTICE_MAX_MS && !noticed.current.has(noticeKey(l)),
+      )
+    : [];
+  const clockActive = running || !!meeting || !!prompt || awaitingNotice.length > 0;
   useEffect(() => {
     setNow(Date.now());
     const id = setInterval(() => setNow(Date.now()), clockActive ? 250 : 30_000);
@@ -139,7 +158,11 @@ export default function App() {
     if (!overdue) {
       signal(
         wasWork ? 'Pomodoro terminé' : 'Pause terminée',
-        wasWork ? (task ? `« ${taskLabel(task)} » — place à la pause.` : 'Place à la pause.') : 'On reprend le focus.',
+        wasWork
+          ? [task ? `« ${taskLabel(task)} » — place à la pause.` : 'Place à la pause.', generationsText && `Générations IA : ${generationsText}.`]
+              .filter(Boolean)
+              .join(' ')
+          : 'On reprend le focus.',
       );
     }
 
@@ -151,7 +174,7 @@ export default function App() {
       else if (!active) showError('Sélectionnez une tâche pour reprendre le focus !');
       else if (active.status === TaskStatus.DONE) showError('La tâche sélectionnée est terminée. Sélectionnez-en une autre !');
     }
-  }, [now, ready, timer, state.tasks, signal, showError]);
+  }, [now, ready, timer, state.tasks, generationsText, signal, showError]);
 
   // Compte à rebours de la question « tâche terminée ? » → la pause démarre seule.
   const promptSecondsLeft = prompt ? Math.max(0, Math.ceil((prompt.deadline - now) / 1000)) : 0;
@@ -161,6 +184,27 @@ export default function App() {
       dispatch({ type: 'START_PHASE_NOW', now: Date.now() });
     }
   }, [prompt, now]);
+
+  // --- Sessions Claude Code (états écrits par hooks/claude_code.py) ---
+  useEffect(() => {
+    if (!ready) return;
+    const sync = (raw: unknown[]) => {
+      const reports = raw.map(parseAiReport).filter((r) => r !== null);
+      if (reports.length > 0) dispatch({ type: 'AI_SYNC', reports, now: Date.now() });
+    };
+    const unsubscribe = subscribe<unknown[]>('app:ai-sessions', sync);
+    native.aiSessions().then(sync, logError('Sessions Claude Code illisibles'));
+    return unsubscribe;
+  }, [ready]);
+  useEffect(() => {
+    for (const l of awaitingNotice) {
+      if (now - l.at < AI_NOTICE_DELAY_MS) continue;
+      noticed.current.add(noticeKey(l));
+      const task = state.tasks.find((t) => t.id === l.taskId);
+      if (task?.generation?.state !== 'blocked') continue;
+      void native.notify('Claude attend votre réponse', `« ${taskLabel(task)} » (${l.folder})`).catch(logError('Notification impossible'));
+    }
+  });
 
   // --- Rappel de planification ---
   const reminderDue = ready && planReminderDue(state, now);
@@ -272,6 +316,49 @@ export default function App() {
     dispatch({ type: 'TASK_SELECT', id: task.id, now: Date.now() });
   };
 
+  /** Avertissement si lancer une génération sur cette tâche dépasse la limite choisie. */
+  const generationWarning = (task: Task): string | undefined => {
+    // Une génération en cours ou bloquée compte déjà parmi les générations simultanées.
+    const counted = task.generation && task.generation.state !== 'review';
+    const open = generations.running + generations.blocked + (counted ? 0 : 1);
+    if (settings.maxGenerations === 0 || open <= settings.maxGenerations) return undefined;
+    const review = generations.review - (task.generation?.state === 'review' ? 1 : 0);
+    const message = `${open} générations simultanées, pour une limite fixée à ${settings.maxGenerations}.`;
+    return review > 0 ? `${message} ${review} à relire d'abord.` : message;
+  };
+
+  /** Lance une génération IA sur la tâche, ou la marque « à relire » si elle est en cours. */
+  const toggleGeneration = (task: Task | undefined) => {
+    if (!task || task.status === TaskStatus.DONE) return showError('Sélectionnez une tâche à confier à une IA !');
+    const next = nextGenerationState(task);
+    dispatch({ type: 'GENERATION_SET', id: task.id, state: next, now: Date.now() });
+    const warning = next === 'running' && generationWarning(task);
+    if (warning) setToast({ id: Date.now(), message: warning });
+  };
+
+  /** Confie la tâche active à l'IA (ou la relance) et démarre le focus sur la suivante. */
+  const delegateAndContinue = (report: (message: string) => void = showError): string | undefined => {
+    if (!current || current.status === TaskStatus.DONE) return void report('Sélectionnez une tâche à confier à une IA !');
+    const next = nextTask(state, Date.now());
+    if (next && !meeting && settings.autoPip && !running && timer.mode === TimerMode.WORK) void openMini(true);
+    unlockAudio();
+    dispatch({ type: 'TASK_DELEGATE', now: Date.now() });
+    if (prompt) {
+      // La question « tâche terminée ? » a sa réponse : la pause démarre.
+      setPrompt(null);
+      dispatch({ type: 'START_PHASE_NOW', now: Date.now() });
+    }
+    const message = [
+      `« ${taskLabel(current)} » confiée à l'IA.`,
+      next ? `À vous : « ${taskLabel(next)} ».` : 'Aucune autre tâche à faire : elle reste sélectionnée.',
+      generationWarning(current),
+    ]
+      .filter(Boolean)
+      .join(' ');
+    setToast({ id: Date.now(), message });
+    return message;
+  };
+
   const deleteTask = (task: Task) => {
     const index = state.tasks.findIndex((t) => t.id === task.id);
     dispatch({ type: 'TASK_DELETE', id: task.id, now: Date.now() });
@@ -333,6 +420,10 @@ export default function App() {
       const message = finishAndSelectNext(notify);
       if (message) confirm(message);
     }
+    if (command === 'delegate-task') {
+      const message = delegateAndContinue(notify);
+      if (message) confirm(message);
+    }
     if (command === 'toggle-meeting') {
       toggleMeeting();
       confirm(meeting ? 'Réunion terminée.' : 'Réunion démarrée.');
@@ -354,6 +445,7 @@ export default function App() {
     longBreakInterval: settings.longBreakInterval,
     longBreakEnabled: settings.longBreakEnabled,
     goal: { done: todayStats(state, now).pomodoros, target: settings.dailyGoal },
+    generations,
   };
   // Comparaison en JSON : un seul envoi par changement visible, et non quatre par seconde.
   const snapshotJson = JSON.stringify({ view, theme } satisfies MiniSnapshot);
@@ -403,6 +495,12 @@ export default function App() {
         break;
       case 'j':
         if (!e.repeat) finishAndSelectNext(); // touche maintenue : ne pas terminer toute la liste
+        break;
+      case 'd':
+        if (!e.repeat) delegateAndContinue();
+        break;
+      case 'g':
+        if (!e.repeat) toggleGeneration(current);
         break;
       case 'r':
         toggleMeeting();
@@ -486,6 +584,7 @@ export default function App() {
             taskTitle={taskLabel(promptTask)}
             secondsLeft={promptSecondsLeft}
             breakLabel={breakLabel}
+            generations={generationsText}
             onDone={() => answerPrompt(true)}
             onNotYet={() => answerPrompt(false)}
           />
@@ -606,6 +705,7 @@ export default function App() {
         </AnimatePresence>
 
         {timerCard(compact)}
+        {!compact && <Generations tasks={state.tasks} aiLinks={state.aiLinks} now={now} dispatch={dispatch} />}
 
         {!compact && (
           <>
@@ -641,6 +741,7 @@ export default function App() {
                   tasks={state.tasks}
                   projects={state.projects}
                   activeTaskId={timer.activeTaskId}
+                  waitingIds={waitingTasks(state).map((t) => t.id)}
                   hideCompleted={state.ui.hideCompleted}
                   collapsedGroups={state.ui.collapsedGroups}
                   projectFilter={state.ui.projectFilter}
@@ -651,6 +752,7 @@ export default function App() {
                   dispatch={dispatch}
                   onSelect={selectTask}
                   onDelete={deleteTask}
+                  onGeneration={toggleGeneration}
                 />
               )}
               {tab === 'timeline' && (
@@ -663,7 +765,7 @@ export default function App() {
 
             <footer className="mt-24 pt-8 border-t border-zinc-900 text-center space-y-2">
               <p className="text-[10px] text-zinc-600">
-                Raccourcis : <kbd>Espace</kbd> démarrer/pause · <kbd>F</kbd> focus · <kbd>J</kbd> terminer et passer à la suivante · <kbd>R</kbd> réunion · <kbd>S</kbd> passer · <kbd>N</kbd> nouvelle tâche ·{' '}
+                Raccourcis : <kbd>Espace</kbd> démarrer/pause · <kbd>F</kbd> focus · <kbd>J</kbd> terminer et passer à la suivante · <kbd>D</kbd> confier à l'IA et passer à la suivante · <kbd>G</kbd> génération IA · <kbd>R</kbd> réunion · <kbd>S</kbd> passer · <kbd>N</kbd> nouvelle tâche ·{' '}
                 <kbd>C</kbd> mode compact
               </p>
               <p className="text-xs text-zinc-600">Restez concentré. Un Pomodoro à la fois.</p>

@@ -1,5 +1,9 @@
 import {
+  AiLink,
+  AiReport,
   AppState,
+  Generation,
+  GenerationState,
   MeetingState,
   Project,
   Settings,
@@ -18,6 +22,13 @@ export const MIN_SESSION_SECONDS = 10;
 /** Au-delà de ce retard (rechargement tardif), on n'enchaîne pas automatiquement la phase suivante. */
 export const OVERDUE_GRACE_MS = 60_000;
 const MAX_DISMISSED = 200;
+const MAX_AI_LINKS = 100;
+/** Au-delà, on ne devine plus à quelle tâche correspond un prompt. */
+const AI_PROMPT_FRESH_MS = 2 * 60_000;
+/** Durée pendant laquelle une tâche confiée avec D ou G attend sa session. */
+const AI_DELEGATED_MS = 10 * 60_000;
+/** Une session inconnue et muette depuis plus longtemps n'est pas proposée. */
+const AI_STALE_MS = 12 * 3600_000;
 
 export const DEFAULT_SETTINGS: Settings = {
   workDuration: 25,
@@ -39,6 +50,8 @@ export const DEFAULT_SETTINGS: Settings = {
   globalShortcut: false,
   planReminder: true,
   planReminderTime: '09:00',
+  maxGenerations: 3,
+  aiNotifications: true,
   calendar: { autoMeeting: true, onlyAccepted: true, requireAttendees: true },
 };
 
@@ -67,6 +80,7 @@ export function createInitialState(): AppState {
       sessionTaskId: null,
     },
     meeting: null,
+    aiLinks: [],
     dismissedEventIds: [],
     ui: { hideCompleted: false, isCompact: false, collapsedGroups: [], projectFilter: null, dayPlannedOn: null, planRemindedOn: null, todayOnly: false },
   };
@@ -107,6 +121,26 @@ export function activeTask(state: AppState): Task | undefined {
   return state.tasks.find((t) => t.id === state.timer.activeTaskId);
 }
 
+export type GenerationCounts = Record<GenerationState, number>;
+
+export function generationCounts(tasks: Task[]): GenerationCounts {
+  const counts: GenerationCounts = { running: 0, blocked: 0, review: 0 };
+  for (const t of tasks) if (t.generation) counts[t.generation.state]++;
+  return counts;
+}
+
+/** Ex. « 1 bloquée · 1 à relire · 2 en cours » ; vide s'il n'y a aucune génération. */
+export function generationSummary({ running, blocked, review }: GenerationCounts): string {
+  return [blocked && `${blocked} bloquée${blocked > 1 ? 's' : ''}`, review && `${review} à relire`, running && `${running} en cours`]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/** État suivant avec le bouton ou la touche G : lancer, marquer comme finie, relancer. */
+export function nextGenerationState(task: Task): GenerationState {
+  return task.generation?.state === 'running' ? 'review' : 'running';
+}
+
 /** Jour affiché par la vue « Ma journée », ou undefined si toutes les tâches sont affichées. */
 export function dayInView(state: AppState, now: number): string | undefined {
   const today = localDateKey(now);
@@ -136,16 +170,27 @@ export function suggestedForDay(state: AppState, today: string): string[] {
     .filter((t) =>
       planned
         ? t.plannedFor === today
-        : (t.plannedFor && t.plannedFor <= today) || (t.dueDate && t.dueDate <= today) || t.id === state.timer.activeTaskId,
+        : (t.plannedFor && t.plannedFor <= today) || (t.dueDate && t.dueDate <= today) || t.id === state.timer.activeTaskId || (t.generation && t.generation.state !== 'running'),
     )
     .map((t) => t.id);
 }
 
+/** Tâches dont l'IA attend l'utilisateur, hors tâche active : bloquées puis à relire, la plus ancienne d'abord. */
+export function waitingTasks(state: AppState): Task[] {
+  const rank = (t: Task) => `${t.generation!.state === 'blocked' ? 0 : 1}${t.generation!.changedAt}`;
+  return state.tasks
+    .filter((t) => t.generation && t.generation.state !== 'running' && t.id !== state.timer.activeTaskId)
+    .sort((a, b) => rank(a).localeCompare(rank(b)));
+}
+
 /**
- * Tâche non terminée qui suit la tâche active, dans l'ordre affiché (groupes réunis, projet et journée filtrés).
+ * Prochaine tâche : d'abord celles où l'IA attend l'utilisateur (quels que soient les filtres), sinon celle qui suit la tâche active
+ * dans l'ordre affiché (groupes réunis, projet et journée filtrés). Les tâches en cours de génération sont sautées.
  * Revient au début en fin de liste ; undefined s'il n'y a pas d'autre tâche à faire.
  */
 export function nextTask(state: AppState, now: number): Task | undefined {
+  const [waiting] = waitingTasks(state);
+  if (waiting) return waiting;
   const day = dayInView(state, now);
   const groups = new Map<string, Task[]>();
   for (const t of state.tasks) {
@@ -156,7 +201,9 @@ export function nextTask(state: AppState, now: number): Task | undefined {
   }
   const ordered = [...groups.values()].flat();
   const index = ordered.findIndex((t) => t.id === state.timer.activeTaskId);
-  return [...ordered.slice(index + 1), ...ordered.slice(0, Math.max(index, 0))].find((t) => t.status !== TaskStatus.DONE);
+  return [...ordered.slice(index + 1), ...ordered.slice(0, Math.max(index, 0))].find(
+    (t) => t.status !== TaskStatus.DONE && !t.generation,
+  );
 }
 
 /** Construit l'URL de ticket ; n'accepte que http(s) pour éviter les URL javascript:. */
@@ -200,6 +247,13 @@ function clampInt(v: unknown, min: number, max: number, fallback: number): numbe
 
 const bool = (v: unknown, fallback: boolean) => (typeof v === 'boolean' ? v : fallback);
 
+function migrateGeneration(raw: Raw | undefined): Generation | undefined {
+  if (!raw || !['running', 'blocked', 'review'].includes(raw.state)) return undefined;
+  if (typeof raw.startedAt !== 'string' || Number.isNaN(Date.parse(raw.startedAt))) return undefined;
+  const changedAt = typeof raw.changedAt === 'string' && !Number.isNaN(Date.parse(raw.changedAt)) ? raw.changedAt : raw.startedAt;
+  return { state: raw.state, startedAt: raw.startedAt, changedAt };
+}
+
 function migrateTask(raw: Raw, projectIds: Set<string>): Task | null {
   if (!raw || typeof raw.id !== 'string' || typeof raw.title !== 'string') return null;
   const task: Task = {
@@ -216,6 +270,7 @@ function migrateTask(raw: Raw, projectIds: Set<string>): Task | null {
     projectId: projectIds.has(raw.projectId) ? raw.projectId : undefined,
     dueDate: typeof raw.dueDate === 'string' && DAY_RE.test(raw.dueDate) ? raw.dueDate : undefined,
     plannedFor: typeof raw.plannedFor === 'string' && DAY_RE.test(raw.plannedFor) ? raw.plannedFor : undefined,
+    generation: raw.status === TaskStatus.DONE ? undefined : migrateGeneration(raw.generation),
     archived: raw.archived === true || undefined,
   };
   // Ancien format : « [User Story-4587] Dev » stocké dans le titre.
@@ -230,13 +285,27 @@ function migrateTask(raw: Raw, projectIds: Set<string>): Task | null {
   return task;
 }
 
+/** Valide un état écrit par le script de hooks. */
+export function parseAiReport(raw: unknown): AiReport | null {
+  const r = raw as Raw | null;
+  if (!r || typeof r.id !== 'string' || !['running', 'blocked', 'review', 'ended'].includes(r.state)) return null;
+  if (!Number.isFinite(r.at) || !Number.isFinite(r.promptAt)) return null;
+  return { id: r.id, state: r.state, at: r.at, promptAt: r.promptAt, folder: String(r.folder ?? '?') };
+}
+
+function migrateAiLink(raw: Raw): AiLink[] {
+  const report = parseAiReport(raw);
+  if (!report || !['linked', 'pending', 'ignored', 'detached'].includes(raw.status)) return [];
+  return [{ ...report, status: raw.status, taskId: typeof raw.taskId === 'string' ? raw.taskId : undefined }];
+}
+
 function migrateSession(raw: Raw): WorkSession | null {
   if (!raw || typeof raw.startTime !== 'string' || typeof raw.endTime !== 'string') return null;
   const duration = Math.round((Date.parse(raw.endTime) - Date.parse(raw.startTime)) / 1000);
   if (!Number.isFinite(duration) || duration <= 0) return null;
   const session: WorkSession = {
     id: typeof raw.id === 'string' ? raw.id : crypto.randomUUID(),
-    kind: raw.kind === 'meeting' || raw.kind === 'break' ? raw.kind : 'focus',
+    kind: raw.kind === 'meeting' || raw.kind === 'break' || raw.kind === 'ai' ? raw.kind : 'focus',
     taskId: raw.taskId || undefined,
     taskTitle: typeof raw.taskTitle === 'string' ? raw.taskTitle : '',
     usId: raw.usId || undefined,
@@ -329,6 +398,8 @@ export function migrateState(raw: unknown): AppState {
     globalShortcut: rs.globalShortcut === true,
     planReminder: bool(rs.planReminder, D.planReminder),
     planReminderTime: TIME_RE.test(rs.planReminderTime) ? rs.planReminderTime : D.planReminderTime,
+    maxGenerations: clampInt(rs.maxGenerations, 0, 20, D.maxGenerations),
+    aiNotifications: bool(rs.aiNotifications, D.aiNotifications),
     calendar: {
       autoMeeting: bool(rc.autoMeeting, D.calendar.autoMeeting),
       onlyAccepted: bool(rc.onlyAccepted, D.calendar.onlyAccepted),
@@ -391,6 +462,7 @@ export function migrateState(raw: unknown): AppState {
     settings,
     timer,
     meeting,
+    aiLinks: Array.isArray(r.aiLinks) ? r.aiLinks.flatMap(migrateAiLink).slice(-MAX_AI_LINKS) : [],
     dismissedEventIds: Array.isArray(r.dismissedEventIds) ? r.dismissedEventIds.map(String).slice(-MAX_DISMISSED) : [],
     ui: {
       hideCompleted: ui.hideCompleted === true,
@@ -431,6 +503,11 @@ export type Action =
   | { type: 'TASK_TOGGLE_DONE'; id: string; now: number }
   | { type: 'TASK_SELECT'; id: string; now: number }
   | { type: 'TASK_NEXT'; now: number }
+  | { type: 'TASK_DELEGATE'; now: number }
+  | { type: 'GENERATION_SET'; id: string; state: GenerationState | null; now: number }
+  | { type: 'GENERATION_REVIEW'; id: string; now: number }
+  | { type: 'AI_SYNC'; reports: AiReport[]; now: number }
+  | { type: 'AI_LINK'; sessionId: string; taskId: string | null; now: number }
   | { type: 'DAY_PLAN'; day: string; taskIds: string[] }
   | { type: 'TASK_MOVE'; fromId: string; toId: string }
   | { type: 'TASKS_ARCHIVE_DONE'; beforeDay: string }
@@ -494,6 +571,15 @@ function closePhaseSession(state: AppState, endMs: number, completedPomodoro = f
   return session ? { ...cleared, sessions: [session, ...state.sessions] } : cleared;
 }
 
+/** Enregistre le temps de génération écoulé si l'IA travaillait ; le temps bloqué ou à relire ne compte pas. */
+function recordGeneration(state: AppState, id: string, now: number): AppState {
+  const task = state.tasks.find((t) => t.id === id);
+  if (task?.generation?.state !== 'running') return state;
+  const session: WorkSession = { ...focusSessionFor(task, task.generation.changedAt, now, false), kind: 'ai' };
+  if (session.duration < MIN_SESSION_SECONDS) return state;
+  return { ...state, sessions: [session, ...state.sessions].sort(byStartDesc) };
+}
+
 /** Met le timer en pause (en enregistrant la session partielle). */
 function pauseTimer(state: AppState, now: number): AppState {
   if (!isRunning(state)) return state;
@@ -522,6 +608,67 @@ function setPhase(state: AppState, mode: TimerMode): AppState {
 
 function updateTask(state: AppState, id: string, fn: (t: Task) => Task): AppState {
   return { ...state, tasks: state.tasks.map((t) => (t.id === id ? fn(t) : t)) };
+}
+
+/** Enregistre une session. Une tâche n'a qu'une session : la précédente est détachée. */
+function setAiLink(state: AppState, link: AiLink): AppState {
+  const others = state.aiLinks
+    .filter((l) => l.id !== link.id)
+    .map((l) => (link.status === 'linked' && l.taskId === link.taskId ? { ...l, status: 'detached' as const, taskId: undefined } : l));
+  return { ...state, aiLinks: [...others, link].slice(-MAX_AI_LINKS) };
+}
+
+/** Tâche d'une nouvelle session : celle confiée à l'IA à l'instant, sinon la tâche active, si aucune session n'y travaille. */
+function taskForNewSession(state: AppState, now: number): Task | undefined {
+  const free = (t: Task) =>
+    !state.aiLinks.some((l) => l.status === 'linked' && l.taskId === t.id && (l.state === 'running' || l.state === 'blocked'));
+  const [delegated] = state.tasks
+    .filter((t) => t.generation?.state === 'running' && now - Date.parse(t.generation.changedAt) <= AI_DELEGATED_MS && free(t))
+    .sort((a, b) => b.generation!.changedAt.localeCompare(a.generation!.changedAt));
+  if (delegated) return delegated;
+  const active = activeTask(state);
+  return active && active.status !== TaskStatus.DONE && free(active) ? active : undefined;
+}
+
+/** Reporte l'état d'une session sur sa tâche. */
+function applyAiState(state: AppState, taskId: string, ai: AiReport['state'], now: number): AppState {
+  if (ai !== 'ended') return reducer(state, { type: 'GENERATION_SET', id: taskId, state: ai, now });
+  // Session fermée : il ne reste qu'à relire, sauf si le suivi est déjà terminé.
+  const generation = state.tasks.find((t) => t.id === taskId)?.generation;
+  return generation ? reducer(state, { type: 'GENERATION_SET', id: taskId, state: 'review', now }) : state;
+}
+
+function syncAiSession(state: AppState, report: AiReport, now: number): AppState {
+  const link = state.aiLinks.find((l) => l.id === report.id);
+  if (link ? report.at <= link.at : report.state === 'ended') return state;
+
+  const taskOpen = state.tasks.some((t) => t.id === link?.taskId && t.status !== TaskStatus.DONE);
+  let status = link?.status ?? 'detached';
+  let taskId = link?.taskId;
+  if (status === 'linked' && !taskOpen) status = 'detached';
+  const prompted = !link || report.promptAt > link.promptAt;
+  if (status === 'detached' && prompted && report.state !== 'ended' && now - report.at <= AI_STALE_MS) {
+    taskId = now - report.promptAt <= AI_PROMPT_FRESH_MS ? taskForNewSession(state, now)?.id : undefined;
+    status = taskId ? 'linked' : 'pending';
+  }
+  if (status === 'pending' && report.state === 'ended') status = 'detached';
+  const s = setAiLink(state, { ...report, status, taskId: status === 'linked' ? taskId : undefined });
+  return status === 'linked' ? applyAiState(s, taskId!, report.state, Math.min(report.at, now)) : s;
+}
+
+/** Rend une tâche active ; si l'IA avait fini, la relecture commence et le suivi s'arrête. */
+function selectNext(state: AppState, next: Task, now: number): AppState {
+  return reducer(state, { type: next.generation?.state === 'review' ? 'GENERATION_REVIEW' : 'TASK_SELECT', id: next.id, now });
+}
+
+/** Reprend sur `next` le focus qui tournait dans `before`, avec la même heure de fin, sans arrondi. */
+function continueOn(before: AppState, state: AppState, next: Task, now: number): AppState {
+  let s = selectNext(state, next, now);
+  if (isRunning(before) && !isRunning(s)) {
+    s = startTimer(s, now);
+    s = { ...s, timer: { ...s.timer, endAt: before.timer.endAt } };
+  }
+  return s;
 }
 
 function dismiss(state: AppState, eventId?: string): AppState {
@@ -588,12 +735,17 @@ export function reducer(state: AppState, action: Action): AppState {
 
     case 'PROMPT_TASK_DONE': {
       // Le cycle a déjà été compté à la fin du Pomodoro : on ne fait que clore la tâche.
-      let s = updateTask(state, action.taskId, (t) => ({
+      let s = updateTask(recordGeneration(state, action.taskId, action.now), action.taskId, (t) => ({
         ...t,
         status: TaskStatus.DONE,
         finished_at: iso(action.now),
+        generation: undefined,
       }));
-      if (s.timer.activeTaskId === action.taskId) s = { ...s, timer: { ...s.timer, activeTaskId: null } };
+      if (s.timer.activeTaskId === action.taskId) {
+        s = { ...s, timer: { ...s.timer, activeTaskId: null } };
+        const [waiting] = waitingTasks(s);
+        if (waiting) s = selectNext(s, waiting, action.now);
+      }
       return startTimer(s, action.now);
     }
 
@@ -739,7 +891,7 @@ export function reducer(state: AppState, action: Action): AppState {
       if (task.status === TaskStatus.DONE) {
         return updateTask(state, task.id, (t) => ({ ...t, status: TaskStatus.TODO, finished_at: undefined, archived: undefined }));
       }
-      let s = state;
+      let s = recordGeneration(state, task.id, action.now);
       let extraCycle = 0;
       if (s.timer.activeTaskId === task.id) {
         if (isRunning(s) && s.timer.mode === TimerMode.WORK) {
@@ -749,12 +901,16 @@ export function reducer(state: AppState, action: Action): AppState {
         }
         s = { ...s, timer: { ...s.timer, activeTaskId: null } };
       }
-      return updateTask(s, task.id, (t) => ({
+      s = updateTask(s, task.id, (t) => ({
         ...t,
         status: TaskStatus.DONE,
         completed_cycles: t.completed_cycles + extraCycle,
         finished_at: iso(action.now),
+        generation: undefined,
       }));
+      // Si l'IA attend sur une autre tâche, on y passe directement.
+      const [waiting] = waitingTasks(s);
+      return state.timer.activeTaskId === task.id && waiting ? continueOn(state, s, waiting, action.now) : s;
     }
 
     case 'TASK_SELECT': {
@@ -786,13 +942,61 @@ export function reducer(state: AppState, action: Action): AppState {
       const next = nextTask(state, action.now);
       let s = state;
       if (task && task.status !== TaskStatus.DONE) s = reducer(s, { type: 'TASK_TOGGLE_DONE', id: task.id, now: action.now });
+      return next ? continueOn(state, s, next, action.now) : s;
+    }
+
+    case 'TASK_DELEGATE': {
+      // Confie (ou renvoie) la tâche active à l'IA et lance le focus sur la suivante ; une pause en cours continue.
+      const task = activeTask(state);
+      if (!task || task.status === TaskStatus.DONE) return state;
+      const next = nextTask(state, action.now);
+      const s = reducer(state, { type: 'GENERATION_SET', id: task.id, state: 'running', now: action.now });
       if (!next) return s;
-      s = reducer(s, { type: 'TASK_SELECT', id: next.id, now: action.now });
-      if (isRunning(state) && !isRunning(s)) {
-        s = startTimer(s, action.now);
-        s = { ...s, timer: { ...s.timer, endAt: state.timer.endAt } }; // même heure de fin, sans arrondi
+      const moved = selectNext(s, next, action.now);
+      return moved.timer.mode === TimerMode.WORK ? startTimer(moved, action.now) : moved;
+    }
+
+    case 'GENERATION_SET': {
+      const task = state.tasks.find((t) => t.id === action.id);
+      if (!task || task.status === TaskStatus.DONE || task.generation?.state === action.state) return state;
+      const recorded = recordGeneration(state, task.id, action.now);
+      if (action.state === null) {
+        // Suivi refusé : les prochains événements de la session ne doivent pas le relancer.
+        const aiLinks = recorded.aiLinks.map((l) =>
+          l.status === 'linked' && l.taskId === task.id ? { ...l, status: 'ignored' as const, taskId: undefined } : l,
+        );
+        return updateTask({ ...recorded, aiLinks }, task.id, (t) => ({ ...t, generation: undefined }));
       }
-      return s;
+      const { state: generationState } = action;
+      return updateTask(recorded, task.id, (t) => {
+        const now = iso(action.now);
+        // Une génération débloquée continue ; relancée après relecture, elle repart de zéro.
+        const continued = t.generation && t.generation.state !== 'review' ? t.generation.startedAt : undefined;
+        const startedAt = generationState === 'running' ? (continued ?? now) : (t.generation?.startedAt ?? now);
+        // L'IA attend l'utilisateur : la tâche rejoint sa journée, sinon elle resterait invisible.
+        const today = localDateKey(action.now);
+        const plannedFor = generationState !== 'running' && state.ui.dayPlannedOn === today ? today : t.plannedFor;
+        return { ...t, plannedFor, generation: { state: generationState, startedAt, changedAt: now } };
+      });
+    }
+
+    case 'AI_SYNC':
+      return [...action.reports].sort((a, b) => a.promptAt - b.promptAt).reduce((s, r) => syncAiSession(s, r, action.now), state);
+
+    case 'AI_LINK': {
+      const link = state.aiLinks.find((l) => l.id === action.sessionId);
+      const task = state.tasks.find((t) => t.id === action.taskId && t.status !== TaskStatus.DONE);
+      if (!link || (action.taskId !== null && !task) || (link.status === 'linked' && link.taskId === task?.id)) return state;
+      // Mauvais rattachement corrigé : la génération en cours change de tâche, sans temps compté sur l'ancienne.
+      const s = link.status === 'linked' ? updateTask(state, link.taskId!, (t) => ({ ...t, generation: undefined })) : state;
+      if (!task) return setAiLink(s, { ...link, status: 'ignored', taskId: undefined });
+      return applyAiState(setAiLink(s, { ...link, status: 'linked', taskId: task.id }), task.id, link.state, Math.min(link.at, action.now));
+    }
+
+    case 'GENERATION_REVIEW': {
+      // La relecture est du travail : la tâche devient active et le focus en cours lui est attribué.
+      const s = reducer(state, { type: 'TASK_SELECT', id: action.id, now: action.now });
+      return updateTask(recordGeneration(s, action.id, action.now), action.id, (t) => ({ ...t, generation: undefined }));
     }
 
     case 'DAY_PLAN': {
@@ -925,7 +1129,7 @@ export function reducer(state: AppState, action: Action): AppState {
 
 /** Secondes par type de session pour un jour donné (sessions découpées à minuit). */
 export function dayTotals(sessions: WorkSession[], day: string) {
-  const totals = { focus: 0, meeting: 0, break: 0 };
+  const totals = { focus: 0, meeting: 0, break: 0, ai: 0 };
   for (const s of sessions) {
     for (const [d, secs] of splitByDay(s)) if (d === day) totals[s.kind] += secs;
   }

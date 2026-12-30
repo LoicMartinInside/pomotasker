@@ -11,6 +11,7 @@ npm install
 npm run app          # application en développement, rechargement à chaud
 npm test             # logique métier (TypeScript)
 npm run test:rust    # persistance (Rust)
+npm run test:hooks   # hooks Claude Code (Python)
 npm run app:build    # installateur : .exe (NSIS) sous Windows, .deb sous Linux
 ```
 
@@ -40,6 +41,35 @@ Chaque jour, un bandeau propose de choisir les tâches du jour. Sont cochées d'
 
 Si la journée n'est pas planifiée à 9 h, une notification le rappelle, une fois par jour. L'heure se change, et le rappel se désactive, dans Réglages > Application.
 
+## Suivre des générations IA
+
+Le minuteur suit votre attention, les générations avancent à côté. Le bouton robot d'une tâche, ou `G` pour la tâche active, lance une génération, puis la marque « à relire ». Le bandeau « Générations IA » permet aussi de la signaler bloquée ou d'arrêter le suivi.
+
+- « Relire » rend la tâche active : un focus en cours continue et son temps lui est attribué.
+- Le temps de génération est compté à part, sous « Temps IA » dans l'onglet Historique et sous le type « IA » dans l'export CSV. Il est enregistré quand la génération se termine ou se bloque ; l'attente n'est pas comptée. Des générations simultanées s'additionnent.
+- La feuille de temps ne contient que votre temps : le temps IA n'y figure pas.
+- Une tâche bloquée devient la prochaine tâche : elle s'affiche juste après la tâche active, avec la mention « Suivante », et rejoint la journée si celle-ci est planifiée. Les tâches à relire viennent ensuite. Terminer la tâche en cours y mène directement.
+- `D` renvoie la tâche active à l'IA et démarre le focus sur la suivante. Les tâches en cours de génération sont sautées.
+- La fin d'un Pomodoro rappelle les générations bloquées, à relire et en cours.
+- Au-delà de 3 générations simultanées, un avertissement s'affiche. Le seuil se change dans Réglages > Minuteur.
+
+Sans les hooks ci-dessous, l'état est mis à jour à la main.
+
+### Suivi automatique de Claude Code
+
+```bash
+python3 hooks/claude_code.py install     # ajoute les hooks à ~/.claude/settings.json (copie de l'original à côté)
+python3 hooks/claude_code.py uninstall
+```
+
+L'installation détecte les données de PomoTasker sous Linux et, depuis WSL, celles de Windows ; un autre dossier peut être passé en argument. Le script est copié dans `~/.claude/hooks/` : relancer `install` après l'avoir modifié.
+
+- Chaque session écrit son état dans `<données>/claude/<session>.json`, lu chaque seconde : identifiant, état, heures et nom du dossier, jamais le texte des échanges.
+- Au premier prompt, la session est rattachée à la tâche confiée à l'IA depuis moins de 10 minutes (`D` ou `G`), sinon à la tâche active. Si une session y travaille déjà, elle apparaît « À rattacher » dans le bandeau. L'icône de lien corrige un rattachement.
+- Une tâche n'a qu'une session à la fois. Une session reprise avec `--resume` retrouve sa tâche.
+- La croix arrête le suivi de la session jusqu'à sa fin.
+- Après une autorisation, la tâche reste « bloquée » tant que l'outil autorisé n'a pas terminé : Claude Code ne signale pas l'accord lui-même.
+
 ## Raccourcis clavier
 
 | Action | Dans la fenêtre | Partout (à activer dans Réglages > Application) |
@@ -47,6 +77,8 @@ Si la journée n'est pas planifiée à 9 h, une notification le rappelle, une fo
 | Démarrer / mettre en pause | `Espace` | `Ctrl+Alt+P` |
 | Lancer un focus (écourte la pause en cours) | `F` | `Ctrl+Alt+F` |
 | Terminer la tâche en cours et passer à la suivante | `J` | `Ctrl+Alt+J` |
+| Confier la tâche en cours à l'IA (ou la relancer) et démarrer la suivante | `D` | `Ctrl+Alt+D` |
+| Lancer une génération IA sur la tâche active, puis la marquer à relire | `G` | – |
 | Entrer / sortir de réunion | `R` | `Ctrl+Alt+R` |
 
 ## Architecture
@@ -56,6 +88,7 @@ Si la journée n'est pas planifiée à 9 h, une notification le rappelle, une fo
 - `src/components/MiniApp.tsx` : mini-fenêtre ; elle affiche l'état reçu et renvoie des actions.
 - `src-tauri/src/storage.rs` : lecture, écriture atomique, copies de sécurité.
 - `src-tauri/src/commands.rs` : commandes appelées par l'interface.
+- `src-tauri/src/ai_sessions.rs` : lecture des états écrits par `hooks/claude_code.py`.
 - `src-tauri/src/lib.rs` : cycle de vie, horloge native, fermeture. `tray.rs` : zone de notification.
 
 L'horloge native envoie un signal chaque seconde quand un minuteur tourne (toutes les 30 s sinon), car les minuteries JavaScript sont ralenties dans une fenêtre masquée.

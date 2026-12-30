@@ -9,6 +9,7 @@
     "lint": "tsc --noEmit",
     "test": "node --import tsx --test tests/*.test.ts",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "test:hooks": "python3 -B tests/test_claude_code.py",
     "tauri": "tauri",
     "app": "tauri dev",
     "app:build": "tauri build"

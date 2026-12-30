@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   Archive,
   ArchiveRestore,
+  Bot,
   CalendarDays,
   CheckCircle2,
   ChevronDown,
@@ -21,14 +22,17 @@ import {
   X,
 } from 'lucide-react';
 import { logError, native } from '../native';
-import { Action, groupKey, taskLabel, ticketUrl } from '../state';
+import { Action, groupKey, nextGenerationState, taskLabel, ticketUrl } from '../state';
 import { Project, Settings, Task, TaskStatus } from '../types';
 import { localDateKey } from '../utils/time';
+import { GENERATION_STYLE } from './Generations';
 
 interface Props {
   tasks: Task[];
   projects: Project[];
   activeTaskId: string | null;
+  /** Tâches où l'IA attend l'utilisateur, dans l'ordre de passage. */
+  waitingIds: string[];
   hideCompleted: boolean;
   collapsedGroups: string[];
   projectFilter: string | null;
@@ -41,6 +45,7 @@ interface Props {
   dispatch: (a: Action) => void;
   onSelect: (task: Task) => void;
   onDelete: (task: Task) => void;
+  onGeneration: (task: Task) => void;
 }
 
 type StatusFilter = 'all' | 'todo' | 'done' | 'late';
@@ -62,6 +67,16 @@ function buildBlocks(tasks: Task[]): Block[] {
     }
   }
   return blocks;
+}
+
+/** Place juste après la tâche active les blocs où l'IA attend l'utilisateur ; l'ordre enregistré ne change pas. */
+function waitingFirst(blocks: Block[], activeTaskId: string | null, waitingIds: string[]): Block[] {
+  const ids = (b: Block) => (b.kind === 'task' ? [b.task.id] : b.tasks.map((t) => t.id));
+  const isActive = (b: Block) => activeTaskId !== null && ids(b).includes(activeTaskId);
+  const waiting = [...new Set(waitingIds.flatMap((id) => blocks.find((b) => ids(b).includes(id)) ?? []))].filter((b) => !isActive(b));
+  const rest = blocks.filter((b) => !waiting.includes(b));
+  rest.splice(rest.findIndex(isActive) + 1, 0, ...waiting);
+  return rest;
 }
 
 function DueBadge({ due, done, today }: { due: string; done: boolean; today: string }) {
@@ -88,11 +103,14 @@ function TaskRow(props: {
   project?: Project;
   projects: Project[];
   active: boolean;
+  /** Tâche sur laquelle l'utilisateur passera ensuite, car l'IA l'attend. */
+  next: boolean;
   grouped: boolean;
   today: string;
   dispatch: (a: Action) => void;
   onSelect: (t: Task) => void;
   onDelete: (t: Task) => void;
+  onGeneration: (t: Task) => void;
   dragOver: boolean;
   dragHandlers: React.HTMLAttributes<HTMLDivElement>;
 }) {
@@ -101,6 +119,8 @@ function TaskRow(props: {
   const [draft, setDraft] = useState(task.title);
   const done = task.status === TaskStatus.DONE;
   const planned = task.plannedFor === props.today;
+  const generation = task.generation && GENERATION_STYLE[task.generation.state];
+  const generationAction = nextGenerationState(task) === 'review' ? 'Génération IA finie : à relire' : 'Lancer une génération IA';
   const overflow = Math.max(0, task.completed_cycles - task.estimated);
 
   const commit = () => {
@@ -179,12 +199,33 @@ function TaskRow(props: {
                 <ListChecks className="w-3 h-3" />
               </span>
             )}
+            {props.next && (
+              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500 text-black" title="L'IA vous attend : c'est votre prochaine tâche">
+                Suivante
+              </span>
+            )}
+            {generation && (
+              <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded border ${generation.badge}`}>
+                <Bot className="w-3 h-3" />
+                {generation.label}
+              </span>
+            )}
             {task.dueDate && <DueBadge due={task.dueDate} done={done} today={props.today} />}
             {props.project && !props.grouped && <span className="text-[10px] text-zinc-500 truncate">{props.project.name}</span>}
           </div>
         </div>
 
         <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+          {!done && (
+            <button
+              onClick={() => props.onGeneration(task)}
+              className={`p-1.5 ${task.generation ? 'text-violet-500 hover:text-violet-400' : 'text-zinc-500 hover:text-zinc-200'}`}
+              title={generationAction}
+              aria-label={generationAction}
+            >
+              <Bot className="w-3.5 h-3.5" />
+            </button>
+          )}
           {!done && (
             <button
               onClick={() => dispatch({ type: 'TASK_UPDATE', id: task.id, patch: { plannedFor: planned ? null : props.today } })}
@@ -288,7 +329,7 @@ export function TaskList(p: Props) {
     if (q && !taskLabel(t).toLowerCase().includes(q)) return false;
     return true;
   });
-  const blocks = buildBlocks(visible);
+  const blocks = waitingFirst(buildBlocks(visible), p.activeTaskId, p.waitingIds);
   const oldDone = live.filter((t) => t.status === TaskStatus.DONE && t.finished_at && localDateKey(t.finished_at) !== today);
   const lateCount = live.filter((t) => t.status !== TaskStatus.DONE && t.dueDate && t.dueDate < today).length;
 
@@ -325,9 +366,11 @@ export function TaskList(p: Props) {
       grouped={grouped}
       today={today}
       active={p.activeTaskId === task.id}
+      next={p.waitingIds[0] === task.id}
       dispatch={p.dispatch}
       onSelect={p.onSelect}
       onDelete={p.onDelete}
+      onGeneration={p.onGeneration}
       dragOver={overId === task.id && dragId !== task.id}
       dragHandlers={dragHandlers(task)}
     />

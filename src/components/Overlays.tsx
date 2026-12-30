@@ -6,6 +6,8 @@ export function CompletionPrompt(props: {
   taskTitle: string;
   secondsLeft: number;
   breakLabel: string;
+  /** Récapitulatif des générations IA, vide s'il n'y en a pas. */
+  generations: string;
   onDone: () => void;
   onNotYet: () => void;
 }) {
@@ -30,6 +32,7 @@ export function CompletionPrompt(props: {
         <p className="text-zinc-400 text-sm mb-8">
           Avez-vous terminé la tâche <span className="text-zinc-200 font-medium">« {props.taskTitle} »</span> ?
         </p>
+        {props.generations && <p className="text-violet-500 text-xs font-medium -mt-4 mb-8">Générations IA : {props.generations}</p>}
         <div className="flex flex-col gap-3">
           <button
             autoFocus

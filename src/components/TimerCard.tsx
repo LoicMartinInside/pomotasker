@@ -1,7 +1,7 @@
 import { AnimatePresence, motion } from 'motion/react';
-import { AlertCircle, Pause, Play, RotateCcw, SkipForward, Target, Users } from 'lucide-react';
+import { AlertCircle, Bot, Pause, Play, RotateCcw, SkipForward, Target, Users } from 'lucide-react';
 import { Task, TimerMode } from '../types';
-import { taskLabel } from '../state';
+import { GenerationCounts, generationSummary, taskLabel } from '../state';
 import { formatClock } from '../utils/time';
 
 const MODE_LABEL: Record<TimerMode, string> = {
@@ -26,6 +26,7 @@ export interface TimerView {
   longBreakEnabled: boolean;
   /** Pomodoros complets aujourd'hui / objectif (objectif 0 = masqué). */
   goal: { done: number; target: number };
+  generations: GenerationCounts;
 }
 
 interface Props extends TimerView {
@@ -43,6 +44,8 @@ export function TimerCard(p: Props) {
   const accent = isWork ? 'bg-emerald-500' : 'bg-blue-500';
   const progress = p.total > 0 ? (p.remaining / p.total) * 100 : 0;
   const goalVisible = p.goal.target > 0;
+  // En affichage normal, le bandeau « Générations » donne déjà le détail.
+  const generations = p.compact ? generationSummary(p.generations) : '';
 
   return (
     <section
@@ -183,12 +186,24 @@ export function TimerCard(p: Props) {
         </button>
       </div>
 
-      {goalVisible && (
+      {(goalVisible || generations) && (
         <div className={`flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] text-zinc-500 ${p.compact ? 'mt-3' : 'mt-6'}`}>
-          <span className={`flex items-center gap-1.5 ${p.goal.done >= p.goal.target ? 'text-emerald-500' : ''}`} title="Objectif du jour">
-            <Target className="w-3.5 h-3.5" />
-            {p.goal.done}/{p.goal.target} Pomodoros
-          </span>
+          {goalVisible && (
+            <span className={`flex items-center gap-1.5 ${p.goal.done >= p.goal.target ? 'text-emerald-500' : ''}`} title="Objectif du jour">
+              <Target className="w-3.5 h-3.5" />
+              {p.goal.done}/{p.goal.target}
+              {!generations && ' Pomodoros'}
+            </span>
+          )}
+          {generations && (
+            <span
+              className={`flex items-center gap-1.5 whitespace-nowrap ${p.generations.blocked + p.generations.review > 0 ? 'text-violet-500' : ''}`}
+              title="Générations IA"
+            >
+              <Bot className="w-3.5 h-3.5" />
+              {generations}
+            </span>
+          )}
         </div>
       )}
     </section>

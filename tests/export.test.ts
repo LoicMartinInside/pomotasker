@@ -19,11 +19,12 @@ const sessions: WorkSession[] = [
   session({ usId: '1001', templateName: 'User Story', projectId: 'p1', startTime: at('10:00'), endTime: at('10:30'), duration: 1800 }),
   session({ taskTitle: 'Revue', startTime: at('11:00'), endTime: at('11:15'), duration: 900 }),
   session({ kind: 'meeting', taskTitle: 'Daily', startTime: at('09:30'), endTime: at('09:45'), duration: 900 }),
+  session({ kind: 'ai', taskTitle: 'Revue', startTime: at('09:00'), endTime: at('11:00'), duration: 7200 }),
   session({ kind: 'break', taskTitle: 'Pause', startTime: at('09:25'), endTime: at('09:30'), duration: 300 }),
   session({ usId: '1001', templateName: 'User Story', startTime: at('23:30'), endTime: new Date('2026-11-21T00:30:00').toISOString(), duration: 3600 }),
 ];
 
-test('feuille de temps par US : pauses exclues, réunions en dernier, minuit réparti', () => {
+test('feuille de temps par US : pauses et temps IA exclus, réunions en dernier, minuit réparti', () => {
   const rows = buildTimesheet(sessions, ['2026-11-20', '2026-11-21']);
   assert.deepEqual(
     rows.map((r) => [r.label, r.total]),

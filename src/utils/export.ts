@@ -24,13 +24,13 @@ export function exportJSON(state: AppState): Promise<boolean> {
   );
 }
 
-/** Export détaillé : une ligne par session (focus ou réunion), puis les tâches. */
+/** Export détaillé : une ligne par session (focus, réunion, pause ou IA), puis les tâches. */
 export function exportCSV(state: AppState): Promise<boolean> {
   const rows: (string | number)[][] = [
     ['Type', 'Date', 'Début', 'Fin', 'Durée (h)', 'Durée (min)', 'Tâche / libellé', 'US', 'Projet', 'Pomodoro complet'],
   ];
   const projectName = (id?: string) => state.projects.find((p) => p.id === id)?.name ?? '';
-  const KIND = { focus: 'Focus', meeting: 'Réunion', break: 'Pause' } as const;
+  const KIND = { focus: 'Focus', meeting: 'Réunion', break: 'Pause', ai: 'IA' } as const;
   for (const s of [...state.sessions].reverse()) {
     rows.push([
       KIND[s.kind],
@@ -75,7 +75,7 @@ export interface TimesheetRow {
 export type TimesheetGrouping = 'us' | 'project';
 
 /**
- * Agrège le temps de travail (focus + réunions, hors pauses) par jour,
+ * Agrège le temps de travail (focus + réunions, hors pauses et générations IA) par jour,
  * par US / tâche isolée ou par projet. Les sessions qui passent minuit sont réparties.
  */
 export function buildTimesheet(
@@ -87,7 +87,7 @@ export function buildTimesheet(
   const daySet = new Set(days);
   const rows = new Map<string, TimesheetRow>();
   for (const s of sessions) {
-    if (s.kind === 'break') continue;
+    if (s.kind === 'break' || s.kind === 'ai') continue;
     let key: string;
     let label: string;
     if (s.kind === 'meeting') {

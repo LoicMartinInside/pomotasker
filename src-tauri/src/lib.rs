@@ -1,3 +1,4 @@
+mod ai_sessions;
 mod commands;
 mod storage;
 mod tray;
@@ -15,6 +16,7 @@ use storage::Storage;
 
 /// Événements envoyés à la fenêtre principale.
 const EVENT_TICK: &str = "app:tick";
+const EVENT_AI_SESSIONS: &str = "app:ai-sessions";
 const EVENT_COMMAND: &str = "app:command";
 const EVENT_FLUSH: &str = "app:flush";
 
@@ -56,6 +58,7 @@ pub fn run() {
             commands::load_state,
             commands::save_state,
             commands::backup_now,
+            commands::ai_sessions,
             commands::export_file,
             commands::confirm_dialog,
             commands::open_ticket,
@@ -121,11 +124,17 @@ fn data_dir(app: &AppHandle) -> tauri::Result<PathBuf> {
 /// L'interface compare l'heure système à la fin prévue, donc une mise en veille est sans effet.
 fn start_clock(app: AppHandle) {
     std::thread::spawn(move || {
+        let mut known = Vec::new();
         for second in 1u64.. {
             std::thread::sleep(Duration::from_secs(1));
             // Au repos, un signal toutes les 30 s suffit au rappel de planification.
             if app.state::<Runtime>().clock_active.load(Ordering::Relaxed) || second % 30 == 0 {
                 let _ = app.emit_to("main", EVENT_TICK, ());
+            }
+            let sessions = ai_sessions::read(app.state::<Storage>().dir());
+            if sessions != known {
+                let _ = app.emit_to("main", EVENT_AI_SESSIONS, &sessions);
+                known = sessions;
             }
         }
     });

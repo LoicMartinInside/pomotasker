@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AppState, TaskStatus, TimerMode } from '../src/types.ts';
-import { dayInView, migrateState, nextTask, planReminderDue, reducer, remainingSeconds, splitByDay, suggestedForDay, todayStats } from '../src/state.ts';
+import { AiReport, AppState, TaskStatus, TimerMode } from '../src/types.ts';
+import { dayInView, generationCounts, generationSummary, migrateState, nextGenerationState, nextTask, planReminderDue, reducer, remainingSeconds, splitByDay, suggestedForDay, todayStats, waitingTasks } from '../src/state.ts';
 import { localDateKey } from '../src/utils/time.ts';
 
 // Données fictives au format v1 (ancienne version de l'application).
@@ -325,4 +325,207 @@ test('rappel de planification : changement d’heure', () => {
   assert.equal(planReminderDue(earlier, T0 + 23 * 60 * MIN), true);
   assert.equal(migrateState(JSON.parse(JSON.stringify(earlier))).settings.planReminderTime, '08:00');
   assert.equal(migrateState({ ...fresh(), settings: { planReminderTime: '25:99' } }).settings.planReminderTime, '09:00');
+});
+
+test('générations IA : suivies en parallèle, sans toucher au minuteur ni à la tâche active', () => {
+  const before = run(fresh(), { type: 'TASK_SELECT', id: 't1', now: T0 }, { type: 'TIMER_START', now: T0 });
+  const s = run(
+    before,
+    { type: 'GENERATION_SET', id: 't2', state: 'running', now: T0 },
+    { type: 'GENERATION_SET', id: 't3', state: 'running', now: T0 },
+    { type: 'GENERATION_SET', id: 't3', state: 'review', now: T0 + MIN },
+  );
+  assert.deepEqual(s.timer, before.timer);
+  assert.deepEqual(s.sessions.filter((x) => x.kind !== 'ai'), before.sessions, 'temps de travail inchangé');
+  assert.deepEqual(generationCounts(s.tasks), { running: 1, blocked: 0, review: 1 });
+  assert.equal(generationSummary(generationCounts(s.tasks)), '1 à relire · 1 en cours');
+  assert.deepEqual(migrateState(JSON.parse(JSON.stringify(s))).tasks[2].generation, s.tasks[2].generation, 'conservées au rechargement');
+});
+
+test('générations IA : débloquée, elle continue ; relancée après relecture, elle repart de zéro', () => {
+  const gen = (s: AppState) => s.tasks.find((t) => t.id === 't2')!.generation!;
+  let s = run(
+    fresh(),
+    { type: 'GENERATION_SET', id: 't2', state: 'running', now: T0 },
+    { type: 'GENERATION_SET', id: 't2', state: 'blocked', now: T0 + MIN },
+    { type: 'GENERATION_SET', id: 't2', state: 'running', now: T0 + 2 * MIN },
+  );
+  assert.equal(gen(s).startedAt, new Date(T0).toISOString());
+  assert.equal(nextGenerationState(s.tasks[1]), 'review');
+  s = run(s, { type: 'GENERATION_SET', id: 't2', state: 'review', now: T0 + 3 * MIN }, { type: 'GENERATION_SET', id: 't2', state: 'running', now: T0 + 4 * MIN });
+  assert.equal(gen(s).startedAt, new Date(T0 + 4 * MIN).toISOString());
+});
+
+test('relire une génération en plein focus : le minuteur continue et le temps va à la bonne tâche', () => {
+  let s = run(
+    fresh(),
+    { type: 'TASK_SELECT', id: 't1', now: T0 },
+    { type: 'TIMER_START', now: T0 },
+    { type: 'GENERATION_SET', id: 't2', state: 'review', now: T0 },
+  );
+  const { endAt } = s.timer;
+  s = reducer(s, { type: 'GENERATION_REVIEW', id: 't2', now: T0 + 10 * MIN });
+  assert.equal(s.timer.endAt, endAt);
+  assert.equal(s.timer.activeTaskId, 't2');
+  assert.equal(s.tasks[1].generation, undefined);
+  s = reducer(s, { type: 'TIMER_COMPLETE', now: endAt! });
+  const focus = s.sessions.filter((x) => x.kind === 'focus').map((x) => [x.taskId, x.duration]);
+  assert.deepEqual(focus, [['t2', 15 * 60], ['t1', 10 * 60]]);
+});
+
+test('terminer une tâche arrête le suivi de sa génération', () => {
+  const started = reducer(fresh(), { type: 'GENERATION_SET', id: 't1', state: 'running', now: T0 });
+  assert.equal(reducer(started, { type: 'TASK_TOGGLE_DONE', id: 't1', now: T0 }).tasks[0].generation, undefined);
+  const done = reducer(started, { type: 'PROMPT_TASK_DONE', taskId: 't1', now: T0 });
+  assert.equal(done.tasks[0].generation, undefined);
+  assert.equal(reducer(done, { type: 'GENERATION_SET', id: 't1', state: 'running', now: T0 }).tasks[0].generation, undefined);
+  const invalid = { ...V1, tasks: [{ ...V1.tasks[0], generation: { state: 'autre', startedAt: 'x' } }] };
+  assert.equal(migrateState(invalid).tasks[0].generation, undefined);
+});
+
+test('temps IA : seul le temps de génération compte, à part du focus, et les générations simultanées s’additionnent', () => {
+  const s = run(
+    fresh(),
+    { type: 'GENERATION_SET', id: 't1', state: 'running', now: T0 },
+    { type: 'GENERATION_SET', id: 't2', state: 'running', now: T0 },
+    { type: 'GENERATION_SET', id: 't2', state: 'blocked', now: T0 + 10 * MIN },
+    { type: 'GENERATION_SET', id: 't2', state: 'running', now: T0 + 15 * MIN }, // 5 min d'attente non comptées
+    { type: 'GENERATION_SET', id: 't2', state: 'review', now: T0 + 20 * MIN },
+    { type: 'TASK_TOGGLE_DONE', id: 't1', now: T0 + 30 * MIN }, // terminée pendant la génération
+    { type: 'GENERATION_REVIEW', id: 't2', now: T0 + 40 * MIN }, // attente de relecture non comptée
+  );
+  const ai = s.sessions.filter((x) => x.kind === 'ai').map((x) => [x.taskId, x.duration / 60]);
+  assert.deepEqual(ai, [['t2', 5], ['t1', 30], ['t2', 10]]);
+  const stats = todayStats(s, T0 + 40 * MIN);
+  assert.deepEqual([stats.ai, stats.focus], [45 * 60, 0]);
+  assert.equal(migrateState(JSON.parse(JSON.stringify(s))).sessions.filter((x) => x.kind === 'ai').length, 3, 'conservé au rechargement');
+});
+
+test('temps IA : compté si on répond « terminé » ou si on arrête le suivi, ignoré sous 10 s', () => {
+  const started = reducer(fresh(), { type: 'GENERATION_SET', id: 't1', state: 'running', now: T0 });
+  const ai = (s: AppState) => s.sessions.filter((x) => x.kind === 'ai').map((x) => x.duration);
+  assert.deepEqual(ai(reducer(started, { type: 'PROMPT_TASK_DONE', taskId: 't1', now: T0 + MIN })), [60]);
+  assert.deepEqual(ai(reducer(started, { type: 'GENERATION_SET', id: 't1', state: null, now: T0 + MIN })), [60]);
+  assert.deepEqual(ai(reducer(started, { type: 'GENERATION_SET', id: 't1', state: null, now: T0 + 5000 })), []);
+});
+
+test('tâche IA bloquée : elle devient la prochaine, et terminer la tâche en cours y mène sans arrêter le focus', () => {
+  const s = run(
+    fresh(),
+    { type: 'DAY_PLAN', day: localDateKey(T0), taskIds: ['t1', 't2'] },
+    { type: 'TASK_SELECT', id: 't1', now: T0 },
+    { type: 'TIMER_START', now: T0 },
+    { type: 'GENERATION_SET', id: 't3', state: 'running', now: T0 },
+  );
+  assert.equal(nextTask(s, T0)?.id, 't2', 'une génération en cours ne demande rien');
+  const blocked = reducer(s, { type: 'GENERATION_SET', id: 't3', state: 'blocked', now: T0 + MIN });
+  assert.equal(nextTask(blocked, T0 + MIN)?.id, 't3');
+  assert.equal(blocked.tasks[2].plannedFor, localDateKey(T0), 'visible dans « Ma journée »');
+  for (const action of [{ type: 'TASK_NEXT', now: T0 + 2 * MIN }, { type: 'TASK_TOGGLE_DONE', id: 't1', now: T0 + 2 * MIN }] as const) {
+    const done = reducer(blocked, action);
+    assert.equal(done.tasks[0].status, TaskStatus.DONE);
+    assert.deepEqual([done.timer.activeTaskId, done.timer.sessionTaskId, done.timer.endAt], ['t3', 't3', s.timer.endAt]);
+  }
+  const ended = reducer(blocked, { type: 'TIMER_COMPLETE', now: s.timer.endAt! });
+  const answered = reducer(ended, { type: 'PROMPT_TASK_DONE', taskId: 't1', now: s.timer.endAt! + 1000 });
+  assert.equal(answered.timer.activeTaskId, 't3');
+  assert.equal(answered.timer.mode, TimerMode.BREAK, 'la pause est respectée');
+});
+
+test('tâches en attente : bloquées avant celles à relire, la plus ancienne d’abord', () => {
+  const s = run(
+    fresh(),
+    { type: 'GENERATION_SET', id: 't1', state: 'review', now: T0 },
+    { type: 'GENERATION_SET', id: 't2', state: 'blocked', now: T0 + 2 * MIN },
+    { type: 'GENERATION_SET', id: 't3', state: 'blocked', now: T0 + MIN },
+  );
+  assert.deepEqual(waitingTasks(s).map((t) => t.id), ['t3', 't2', 't1']);
+});
+
+test('confier à l’IA : la tâche repart en génération et le focus passe à la suivante', () => {
+  let s = run(
+    fresh(),
+    { type: 'GENERATION_SET', id: 't1', state: 'blocked', now: T0 },
+    { type: 'TASK_SELECT', id: 't1', now: T0 },
+    { type: 'TASK_DELEGATE', now: T0 + MIN },
+  );
+  assert.equal(s.tasks[0].generation?.state, 'running');
+  assert.equal(s.timer.activeTaskId, 't2');
+  assert.equal(s.timer.sessionTaskId, 't2', 'focus démarré');
+  const { endAt } = s.timer;
+  s = reducer(s, { type: 'TASK_DELEGATE', now: T0 + 5 * MIN });
+  assert.deepEqual([s.timer.activeTaskId, s.timer.endAt], ['t3', endAt], 'un focus en cours continue');
+  const last = reducer(s, { type: 'TASK_DELEGATE', now: T0 + 6 * MIN });
+  assert.equal(last.timer.activeTaskId, 't3', 'rien d’autre à faire : la tâche reste active');
+  assert.equal(generationCounts(last.tasks).running, 3);
+});
+
+// --- Sessions Claude Code ---
+
+const report = (id: string, state: AiReport['state'], at: number, promptAt = at): AiReport => ({ id, state, at, promptAt, folder: 'demo' });
+const sync = (now: number, ...reports: AiReport[]) => ({ type: 'AI_SYNC', reports, now }) as const;
+const gens = (s: AppState) => s.tasks.map((t) => t.generation?.state);
+const linkOf = (s: AppState, id: string) => s.aiLinks.find((l) => l.id === id);
+/** Session s1 sur t1, puis s2 sur t2. */
+const twoSessions = () =>
+  run(
+    fresh(),
+    { type: 'TASK_SELECT', id: 't1', now: T0 },
+    sync(T0, report('s1', 'running', T0)),
+    { type: 'TASK_SELECT', id: 't2', now: T0 + MIN },
+    sync(T0 + MIN, report('s1', 'running', T0), report('s2', 'running', T0 + MIN)),
+  );
+
+test('deux sessions Claude : chacune bloque et débloque sa propre tâche, quelle que soit la tâche active', () => {
+  let s = twoSessions();
+  assert.deepEqual([linkOf(s, 's1')?.taskId, linkOf(s, 's2')?.taskId], ['t1', 't2']);
+  const s2 = report('s2', 'running', T0 + MIN);
+  s = reducer(s, sync(T0 + 3 * MIN, report('s1', 'blocked', T0 + 3 * MIN, T0), s2));
+  assert.deepEqual(gens(s), ['blocked', 'running', undefined]);
+  assert.equal(nextTask(s, T0)?.id, 't1');
+  s = reducer(s, sync(T0 + 4 * MIN, report('s1', 'running', T0 + 4 * MIN, T0), s2));
+  assert.deepEqual(gens(s), ['running', 'running', undefined]);
+  assert.equal(reducer(s, sync(T0 + 5 * MIN, report('s1', 'running', T0 + 4 * MIN, T0), s2)), s, 'rien de nouveau : même état');
+  const reloaded = migrateState(JSON.parse(JSON.stringify(s)));
+  assert.deepEqual(gens(reducer(reloaded, sync(T0 + 6 * MIN, report('s2', 'review', T0 + 6 * MIN, T0 + MIN)))), ['running', 'review', undefined]);
+});
+
+test('nouvelle session : la tâche tout juste confiée à l’IA passe avant la tâche active', () => {
+  const s = run(fresh(), { type: 'TASK_SELECT', id: 't1', now: T0 }, { type: 'TASK_DELEGATE', now: T0 }, sync(T0 + MIN, report('s1', 'running', T0 + MIN)));
+  assert.equal(s.timer.activeTaskId, 't2');
+  assert.equal(linkOf(s, 's1')?.taskId, 't1');
+});
+
+test('nouvelle session sans tâche évidente : à rattacher, puis rattachée à la main avec son temps réel', () => {
+  let s = run(twoSessions(), sync(T0 + 5 * MIN, report('s3', 'running', T0 + 5 * MIN)));
+  assert.equal(linkOf(s, 's3')?.status, 'pending');
+  s = reducer(s, { type: 'AI_LINK', sessionId: 's3', taskId: 't3', now: T0 + 8 * MIN });
+  assert.equal(s.tasks[2].generation?.changedAt, new Date(T0 + 5 * MIN).toISOString());
+  const old = reducer(fresh(), sync(T0, report('vieux', 'running', T0 - 24 * 60 * MIN), report('fini', 'ended', T0)));
+  assert.equal(old.aiLinks.filter((l) => l.status === 'pending').length, 0);
+});
+
+test('mauvais rattachement corrigé : la génération change de tâche, l’ancienne est libérée', () => {
+  const s = reducer(twoSessions(), { type: 'AI_LINK', sessionId: 's2', taskId: 't3', now: T0 + 2 * MIN });
+  assert.deepEqual(gens(s), ['running', undefined, 'running']);
+  assert.equal(s.sessions.filter((x) => x.kind === 'ai').length, 0);
+});
+
+test('suivi arrêté : la session ne revient pas ; session fermée : reste à relire', () => {
+  const stopped = run(
+    twoSessions(),
+    { type: 'GENERATION_SET', id: 't1', state: null, now: T0 + 2 * MIN },
+    sync(T0 + 3 * MIN, report('s1', 'running', T0 + 3 * MIN)),
+  );
+  assert.deepEqual(gens(stopped), [undefined, 'running', undefined]);
+  const closed = reducer(twoSessions(), sync(T0 + 3 * MIN, report('s1', 'ended', T0 + 3 * MIN, T0)));
+  assert.deepEqual(gens(closed), ['review', 'running', undefined]);
+  const reviewed = run(closed, { type: 'GENERATION_REVIEW', id: 't1', now: T0 + 4 * MIN }, sync(T0 + 5 * MIN, report('s1', 'running', T0 + 5 * MIN)));
+  assert.equal(gens(reviewed)[0], 'running', 'session reprise : même tâche');
+});
+
+test('tâche terminée : un nouveau prompt de la même session va à la tâche active', () => {
+  let s = run(twoSessions(), sync(T0 + 2 * MIN, report('s2', 'review', T0 + 2 * MIN, T0 + MIN)), { type: 'TASK_TOGGLE_DONE', id: 't2', now: T0 + 3 * MIN });
+  s = run(s, { type: 'TASK_SELECT', id: 't3', now: T0 + 3 * MIN }, sync(T0 + 4 * MIN, report('s2', 'running', T0 + 4 * MIN)));
+  assert.equal(linkOf(s, 's2')?.taskId, 't3');
 });

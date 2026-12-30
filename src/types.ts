@@ -10,6 +10,16 @@ export enum TimerMode {
   LONG_BREAK = 'LONG_BREAK',
 }
 
+/** Génération confiée à une IA : en cours, bloquée (attend une réponse) ou à relire. */
+export type GenerationState = 'running' | 'blocked' | 'review';
+
+export interface Generation {
+  state: GenerationState;
+  startedAt: string;
+  /** Dernier changement d'état. */
+  changedAt: string;
+}
+
 export interface Task {
   id: string;
   /** Libellé de la tâche (pour une tâche de groupe : l'étape, ex. « Dev »). */
@@ -29,6 +39,8 @@ export interface Task {
   dueDate?: string;
   /** Jour pour lequel la tâche a été choisie (AAAA-MM-JJ). */
   plannedFor?: string;
+  /** Génération IA en cours ou à relire, indépendante de la tâche active. */
+  generation?: Generation;
   archived?: boolean;
 }
 
@@ -44,7 +56,8 @@ export interface TaskTemplate {
   stages: string[];
 }
 
-export type SessionKind = 'focus' | 'meeting' | 'break';
+/** « ai » : temps de génération d'une IA, parallèle au temps de travail et jamais additionné avec lui. */
+export type SessionKind = 'focus' | 'meeting' | 'break' | 'ai';
 
 export interface WorkSession {
   id: string;
@@ -98,12 +111,16 @@ export interface Settings {
   autoPip: boolean;
   /** Fermer la fenêtre laisse l'application active dans la zone de notification. */
   closeToTray: boolean;
-  /** Raccourcis système Ctrl+Alt+P, F, J et R (voir SHORTCUTS dans src-tauri/src/commands.rs). */
+  /** Raccourcis système Ctrl+Alt+P, F, J, D et R (voir SHORTCUTS dans src-tauri/src/commands.rs). */
   globalShortcut: boolean;
   /** Notification quotidienne tant que la journée n'est pas planifiée. */
   planReminder: boolean;
   /** Heure locale du rappel, HH:MM. */
   planReminderTime: string;
+  /** Générations IA simultanées au-delà desquelles un avertissement s'affiche (0 = aucun). */
+  maxGenerations: number;
+  /** Notification quand une session Claude Code attend une réponse. */
+  aiNotifications: boolean;
   calendar: CalendarSettings;
 }
 
@@ -129,6 +146,28 @@ export interface MeetingState {
   endAt?: string;
 }
 
+/** État d'une session Claude Code, écrit par hooks/claude_code.py. */
+export interface AiReport {
+  id: string;
+  state: GenerationState | 'ended';
+  /** Début de l'état (ms). */
+  at: number;
+  /** Dernier prompt envoyé (ms). */
+  promptAt: number;
+  /** Nom du dossier de travail. */
+  folder: string;
+}
+
+/** Session Claude Code connue et sa tâche. */
+export interface AiLink extends AiReport {
+  /**
+   * pending : à rattacher par l'utilisateur ; ignored : suivi refusé ;
+   * detached : sans tâche, un nouveau prompt relance le rattachement.
+   */
+  status: 'linked' | 'pending' | 'ignored' | 'detached';
+  taskId?: string;
+}
+
 export interface UiState {
   hideCompleted: boolean;
   isCompact: boolean;
@@ -152,6 +191,8 @@ export interface AppState {
   settings: Settings;
   timer: TimerState;
   meeting: MeetingState | null;
+  /** Sessions Claude Code, la plus récente en dernier. */
+  aiLinks: AiLink[];
   /** Événements d'agenda que l'utilisateur a écartés (ne pas redémarrer la réunion). */
   dismissedEventIds: string[];
   ui: UiState;

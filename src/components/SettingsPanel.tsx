@@ -117,6 +117,7 @@ export function SettingsPanel({ settings, templates, projects, dispatch }: Props
             </>
           )}
           <NumberField title="Objectif quotidien (0 = aucun)" value={settings.dailyGoal} min={0} max={30} onChange={(v) => set({ dailyGoal: v })} />
+          <NumberField title="Générations IA simultanées (0 = sans limite)" value={settings.maxGenerations} min={0} max={20} onChange={(v) => set({ maxGenerations: v })} />
         </div>
       </Section>
 
@@ -168,6 +169,9 @@ export function SettingsPanel({ settings, templates, projects, dispatch }: Props
         <Toggle checked={settings.notificationsEnabled} onChange={(v) => set({ notificationsEnabled: v })}>
           Notifications système en fin de phase
         </Toggle>
+        <Toggle checked={settings.aiNotifications} onChange={(v) => set({ aiNotifications: v })}>
+          Me prévenir quand une session Claude Code attend ma réponse
+        </Toggle>
       </Section>
 
       <Section title="Application">
@@ -199,7 +203,7 @@ export function SettingsPanel({ settings, templates, projects, dispatch }: Props
         <Toggle checked={settings.globalShortcut} onChange={(v) => set({ globalShortcut: v })}>
           <span>
             Raccourcis depuis n'importe quelle application : <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+ <kbd>P</kbd> démarrer/pause ·{' '}
-            <kbd>F</kbd> focus · <kbd>J</kbd> terminer et passer à la suivante · <kbd>R</kbd> réunion
+            <kbd>F</kbd> focus · <kbd>J</kbd> terminer et passer à la suivante · <kbd>D</kbd> confier à l'IA et passer à la suivante · <kbd>R</kbd> réunion
           </span>
         </Toggle>
         <Toggle

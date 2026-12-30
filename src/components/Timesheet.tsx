@@ -125,7 +125,7 @@ export function Timesheet({ sessions, projects, now, onExport }: Props) {
         {rows.length === 0 && <p className="text-center text-sm text-zinc-600 py-10">Aucune session cette semaine.</p>}
       </div>
       <p className="text-[10px] text-zinc-600">
-        Durées en heures décimales, hors pauses, regroupées par US (ou tâche hors groupe) ou par projet. Une session qui passe minuit est répartie sur les deux jours. Les sessions peuvent être corrigées dans l'onglet Historique.
+        Durées en heures décimales, hors pauses et temps IA, regroupées par US (ou tâche hors groupe) ou par projet. Une session qui passe minuit est répartie sur les deux jours. Les sessions peuvent être corrigées dans l'onglet Historique.
       </p>
     </motion.div>
   );

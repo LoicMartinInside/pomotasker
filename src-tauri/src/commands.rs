@@ -10,13 +10,14 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::storage::Storage;
-use crate::{tray, Runtime};
+use crate::{ai_sessions, tray, Runtime};
 
 /// Raccourcis système et commandes envoyées à l'interface (traitées dans App.tsx).
-const SHORTCUTS: [(&str, &str); 4] = [
+const SHORTCUTS: [(&str, &str); 5] = [
     ("Ctrl+Alt+P", "toggle-timer"),
     ("Ctrl+Alt+F", "start-focus"),
     ("Ctrl+Alt+J", "next-task"),
+    ("Ctrl+Alt+D", "delegate-task"),
     ("Ctrl+Alt+R", "toggle-meeting"),
 ];
 
@@ -41,6 +42,12 @@ pub fn save_state(storage: State<Storage>, json: String) -> CmdResult {
 #[tauri::command(async)]
 pub fn backup_now(storage: State<Storage>) -> CmdResult {
     storage.backup_now()
+}
+
+/// Sessions Claude Code connues ; les changements suivants arrivent par l'événement `app:ai-sessions`.
+#[tauri::command(async)]
+pub fn ai_sessions(storage: State<Storage>) -> Vec<serde_json::Value> {
+    ai_sessions::read(storage.dir())
 }
 
 /// Renvoie `false` si l'utilisateur annule.

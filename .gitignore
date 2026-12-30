@@ -8,3 +8,4 @@ src-tauri/gen/
 # Données personnelles
 data.json
 backups/
+__pycache__/
