@@ -34,6 +34,10 @@ La version de développement utilise le sous-dossier `dev`. La variable `POMOTAS
 
 **Reprendre les données de la version web :** bouton « Restaurer une sauvegarde », puis choisir l'ancien `data.json`.
 
+## Planifier sa journée
+
+Chaque jour, un bandeau propose de choisir les tâches du jour. Sont cochées d'avance : les tâches prévues un jour précédent et non terminées, celles arrivées à échéance et la tâche active. La vue « Ma journée » n'affiche ensuite que ces tâches, et le raccourci « tâche suivante » s'y limite.
+
 ## Raccourcis clavier
 
 | Action | Dans la fenêtre | Partout (à activer dans Réglages > Application) |

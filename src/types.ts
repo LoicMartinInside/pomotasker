@@ -27,6 +27,8 @@ export interface Task {
   projectId?: string;
   /** Échéance au format AAAA-MM-JJ. */
   dueDate?: string;
+  /** Jour pour lequel la tâche a été choisie (AAAA-MM-JJ). */
+  plannedFor?: string;
   archived?: boolean;
 }
 
@@ -128,6 +130,10 @@ export interface UiState {
   isCompact: boolean;
   collapsedGroups: string[];
   projectFilter: string | null;
+  /** Dernier jour planifié (AAAA-MM-JJ) : la planification est proposée quand il diffère d'aujourd'hui. */
+  dayPlannedOn: string | null;
+  /** N'affiche que les tâches choisies pour la journée (sans effet tant que le jour n'est pas planifié). */
+  todayOnly: boolean;
 }
 
 export interface AppState {

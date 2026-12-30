@@ -19,6 +19,7 @@ import {
 import {
   activeTask as selectActiveTask,
   createInitialState,
+  dayInView,
   isRunning,
   migrateState,
   nextTask,
@@ -34,9 +35,10 @@ import { logError, MiniAction, native, sendToMini, subscribe } from './native';
 import { usePersistence } from './hooks/usePersistence';
 import { playSound, unlockAudio } from './utils/alerts';
 import { exportCSV, exportJSON } from './utils/export';
-import { formatClock } from './utils/time';
+import { formatClock, localDateKey } from './utils/time';
 import { TimerCard, TimerView } from './components/TimerCard';
 import type { MiniSnapshot } from './components/MiniApp';
+import { DayPlanner } from './components/DayPlanner';
 import { SettingsPanel } from './components/SettingsPanel';
 import { TaskForm } from './components/TaskForm';
 import { TaskList } from './components/TaskList';
@@ -75,6 +77,8 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastData | null>(null);
   const [prompt, setPrompt] = useState<{ taskId: string; deadline: number } | null>(null);
+  const [planning, setPlanning] = useState(false);
+  const closePlanner = useCallback(() => setPlanning(false), []);
   const taskInputRef = useRef<HTMLInputElement>(null);
   const restoreInputRef = useRef<HTMLInputElement>(null);
   const handledEndAt = useRef<number | null>(null);
@@ -228,7 +232,7 @@ export default function App() {
 
   /** Termine la tâche en cours et sélectionne la suivante ; un focus en cours continue. */
   const finishAndSelectNext = (report: (message: string) => void = showError): string | undefined => {
-    const next = nextTask(state);
+    const next = nextTask(state, Date.now());
     const finished = current && current.status !== TaskStatus.DONE ? current : undefined;
     if (!next && !finished) return void report('Aucune tâche à faire.');
     dispatch({ type: 'TASK_NEXT', now: Date.now() });
@@ -377,7 +381,7 @@ export default function App() {
   shortcutRef.current = (e: KeyboardEvent) => {
     const target = e.target as HTMLElement | null;
     if (target && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return;
-    if (e.ctrlKey || e.metaKey || e.altKey || prompt || !ready) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || prompt || planning || !ready) return;
     switch (e.key.toLowerCase()) {
       case ' ':
         e.preventDefault(); // évite aussi d'activer le bouton qui a le focus
@@ -473,6 +477,21 @@ export default function App() {
             breakLabel={breakLabel}
             onDone={() => answerPrompt(true)}
             onNotYet={() => answerPrompt(false)}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {planning && (
+          <DayPlanner
+            state={state}
+            today={localDateKey(now)}
+            onClose={closePlanner}
+            onConfirm={(taskIds) => {
+              dispatch({ type: 'DAY_PLAN', day: localDateKey(Date.now()), taskIds });
+              setPlanning(false);
+              setTab('tasks');
+            }}
           />
         )}
       </AnimatePresence>
@@ -614,6 +633,9 @@ export default function App() {
                   hideCompleted={state.ui.hideCompleted}
                   collapsedGroups={state.ui.collapsedGroups}
                   projectFilter={state.ui.projectFilter}
+                  dayPlanned={state.ui.dayPlannedOn === localDateKey(now)}
+                  dayOnly={dayInView(state, now) !== undefined}
+                  onPlanDay={() => setPlanning(true)}
                   settings={settings}
                   dispatch={dispatch}
                   onSelect={selectTask}

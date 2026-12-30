@@ -10,6 +10,7 @@ import {
   Circle,
   ExternalLink,
   Eye,
+  ListChecks,
   GripVertical,
   Minus,
   Pencil,
@@ -31,6 +32,11 @@ interface Props {
   hideCompleted: boolean;
   collapsedGroups: string[];
   projectFilter: string | null;
+  /** La journée a été planifiée aujourd'hui. */
+  dayPlanned: boolean;
+  /** Vue « Ma journée » : seules les tâches choisies sont affichées. */
+  dayOnly: boolean;
+  onPlanDay: () => void;
   settings: Settings;
   dispatch: (a: Action) => void;
   onSelect: (task: Task) => void;
@@ -94,6 +100,7 @@ function TaskRow(props: {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(task.title);
   const done = task.status === TaskStatus.DONE;
+  const planned = task.plannedFor === props.today;
   const overflow = Math.max(0, task.completed_cycles - task.estimated);
 
   const commit = () => {
@@ -167,12 +174,27 @@ function TaskRow(props: {
             <span className={`text-[10px] font-bold uppercase ${overflow ? 'text-amber-500/80' : 'text-zinc-600'}`}>
               {task.completed_cycles} / {task.estimated}
             </span>
+            {planned && !done && (
+              <span className="text-emerald-500" title="Prévue aujourd'hui">
+                <ListChecks className="w-3 h-3" />
+              </span>
+            )}
             {task.dueDate && <DueBadge due={task.dueDate} done={done} today={props.today} />}
             {props.project && !props.grouped && <span className="text-[10px] text-zinc-500 truncate">{props.project.name}</span>}
           </div>
         </div>
 
         <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+          {!done && (
+            <button
+              onClick={() => dispatch({ type: 'TASK_UPDATE', id: task.id, patch: { plannedFor: planned ? null : props.today } })}
+              className={`p-1.5 ${planned ? 'text-emerald-500 hover:text-emerald-400' : 'text-zinc-500 hover:text-zinc-200'}`}
+              title={planned ? 'Retirer de ma journée' : 'Ajouter à ma journée'}
+              aria-label={planned ? 'Retirer de ma journée' : 'Ajouter à ma journée'}
+            >
+              <ListChecks className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             onClick={() => dispatch({ type: 'TASK_UPDATE', id: task.id, patch: { estimated: task.estimated - 1 } })}
             className="p-1.5 text-zinc-500 hover:text-zinc-200"
@@ -251,7 +273,12 @@ export function TaskList(p: Props) {
   const q = search.trim().toLowerCase();
   const filtersActive = !!q || statusFilter !== 'all' || !!p.projectFilter;
 
+  const dayTasks = live.filter((t) => t.plannedFor === today);
+  const counted = p.dayOnly ? dayTasks : live;
+  const canPlan = live.some((t) => t.status !== TaskStatus.DONE);
+
   const visible = live.filter((t) => {
+    if (p.dayOnly && t.plannedFor !== today) return false;
     const done = t.status === TaskStatus.DONE;
     if (p.hideCompleted && done && t.finished_at && localDateKey(t.finished_at) !== today) return false;
     if (p.projectFilter && t.projectId !== p.projectFilter) return false;
@@ -313,6 +340,33 @@ export function TaskList(p: Props) {
 
   return (
     <>
+      {!p.dayPlanned && canPlan && (
+        <div className="mb-6 flex items-center justify-between gap-3 px-4 py-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/5">
+          <p className="text-sm text-zinc-300">Quelles tâches comptez-vous faire aujourd'hui ?</p>
+          <button
+            onClick={p.onPlanDay}
+            className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-500 text-black text-xs font-bold whitespace-nowrap hover:bg-emerald-400"
+          >
+            <ListChecks className="w-3.5 h-3.5" /> Planifier ma journée
+          </button>
+        </div>
+      )}
+      {p.dayPlanned && (
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <button className={chip(p.dayOnly)} aria-pressed={p.dayOnly} onClick={() => p.dispatch({ type: 'UI_UPDATE', patch: { todayOnly: true } })}>
+            Ma journée ({dayTasks.filter((t) => t.status === TaskStatus.DONE).length}/{dayTasks.length})
+          </button>
+          <button className={chip(!p.dayOnly)} aria-pressed={!p.dayOnly} onClick={() => p.dispatch({ type: 'UI_UPDATE', patch: { todayOnly: false } })}>
+            Toutes les tâches
+          </button>
+          {canPlan && (
+            <button onClick={p.onPlanDay} className="ml-auto text-[11px] text-zinc-500 hover:text-zinc-300 underline">
+              Modifier ma journée
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Recherche et filtres */}
       <div className="mb-6 space-y-3">
         <div className="flex gap-2">
@@ -388,7 +442,7 @@ export function TaskList(p: Props) {
           )}
         </div>
         <div className="text-xs text-zinc-500">
-          {live.filter((t) => t.status === TaskStatus.DONE).length} / {live.length} terminées
+          {counted.filter((t) => t.status === TaskStatus.DONE).length} / {counted.length} terminées
         </div>
       </div>
 
@@ -471,6 +525,9 @@ export function TaskList(p: Props) {
           <div className="py-12 text-center border-2 border-dashed border-zinc-900 rounded-3xl">
             <p className="text-zinc-600 text-sm">Aucune tâche. Ajoutez-en une ci-dessus pour commencer.</p>
           </div>
+        )}
+        {live.length > 0 && visible.length === 0 && !filtersActive && p.dayOnly && (
+          <p className="py-8 text-center text-sm text-zinc-600">Aucune tâche prévue aujourd'hui.</p>
         )}
         {live.length > 0 && visible.length === 0 && filtersActive && (
           <p className="py-8 text-center text-sm text-zinc-600">Aucune tâche ne correspond aux filtres.</p>

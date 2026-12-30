@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { AppState, TaskStatus, TimerMode } from '../src/types.ts';
-import { migrateState, nextTask, reducer, remainingSeconds, splitByDay, todayStats } from '../src/state.ts';
+import { dayInView, migrateState, nextTask, reducer, remainingSeconds, splitByDay, suggestedForDay, todayStats } from '../src/state.ts';
 import { localDateKey } from '../src/utils/time.ts';
 
 // Données fictives au format v1 (ancienne version de l'application).
@@ -216,17 +216,17 @@ test('tâche suivante : ordre affiché, retour au début, tâches terminées et 
     tasks: [base.tasks[0], base.tasks[2], base.tasks[1]],
     timer: { ...base.timer, activeTaskId },
   });
-  assert.equal(nextTask(at(null))?.id, 't1');
-  assert.equal(nextTask(at('t1'))?.id, 't2');
-  assert.equal(nextTask(at('t2'))?.id, 't3');
-  assert.equal(nextTask(at('t3'))?.id, 't1');
-  assert.equal(nextTask(at('t1', reducer(s, { type: 'TASK_TOGGLE_DONE', id: 't2', now: T0 })))?.id, 't3');
+  assert.equal(nextTask(at(null), T0)?.id, 't1');
+  assert.equal(nextTask(at('t1'), T0)?.id, 't2');
+  assert.equal(nextTask(at('t2'), T0)?.id, 't3');
+  assert.equal(nextTask(at('t3'), T0)?.id, 't1');
+  assert.equal(nextTask(at('t1', reducer(s, { type: 'TASK_TOGGLE_DONE', id: 't2', now: T0 })), T0)?.id, 't3');
   const filtered = at('t1');
   filtered.ui = { ...filtered.ui, projectFilter: 'p1' };
-  assert.equal(nextTask(filtered), undefined);
+  assert.equal(nextTask(filtered, T0), undefined);
   filtered.tasks = filtered.tasks.map((t) => (t.id === 't3' ? { ...t, projectId: 'p1' } : t));
-  assert.equal(nextTask(filtered)?.id, 't3');
-  assert.equal(nextTask({ ...s, tasks: [s.tasks[0]], timer: { ...s.timer, activeTaskId: 't1' } }), undefined);
+  assert.equal(nextTask(filtered, T0)?.id, 't3');
+  assert.equal(nextTask({ ...s, tasks: [s.tasks[0]], timer: { ...s.timer, activeTaskId: 't1' } }, T0), undefined);
 });
 
 test('mise en focus : écourte la pause, sans effet en réunion, en focus ou sans tâche', () => {
@@ -267,4 +267,35 @@ test('terminer et passer à la suivante : minuteur arrêté, pause et dernière 
   s = run(s, { type: 'FOCUS_START', now: T0 + 2 * MIN }, { type: 'TASK_NEXT', now: T0 + 3 * MIN });
   assert.deepEqual([s.timer.activeTaskId, s.timer.endAt], [null, null], 'plus rien à faire : le focus s’arrête');
   assert.ok(s.tasks.every((t) => t.status === TaskStatus.DONE));
+});
+
+test('planifier la journée : vue du jour, tâche suivante et ajout limités aux tâches choisies', () => {
+  const today = localDateKey(T0);
+  let s = run(fresh(), { type: 'DAY_PLAN', day: today, taskIds: ['t1', 't3'] });
+  assert.equal(dayInView(s, T0), today);
+  assert.equal(dayInView(s, T0 + 24 * 60 * MIN), undefined, 'le lendemain, tout est de nouveau affiché');
+  s = run(s, { type: 'TASK_SELECT', id: 't1', now: T0 }, { type: 'TASK_NEXT', now: T0 });
+  assert.equal(s.timer.activeTaskId, 't3', 't2 n’est pas prévue');
+  s = reducer(s, { type: 'TASK_ADD', title: 'Imprévu', estimated: 1, now: T0 });
+  assert.equal(s.tasks[0].plannedFor, today);
+  // Replanifier sans t3 : la tâche terminée reste dans la journée.
+  s = reducer(s, { type: 'DAY_PLAN', day: today, taskIds: ['t2'] });
+  assert.deepEqual(s.tasks.filter((t) => t.plannedFor === today).map((t) => t.id), ['t1', 't2']);
+  s = reducer(s, { type: 'UI_UPDATE', patch: { todayOnly: false } });
+  assert.equal(reducer(s, { type: 'TASK_ADD', title: 'Plus tard', estimated: 1, now: T0 }).tasks[0].plannedFor, undefined);
+  const reloaded = migrateState(JSON.parse(JSON.stringify(s)));
+  assert.deepEqual(reloaded.ui, s.ui);
+  assert.equal(reloaded.tasks.find((t) => t.id === 't2')!.plannedFor, today);
+});
+
+test('suggestions du jour : reports et échéances, puis uniquement le choix déjà fait', () => {
+  let s = run(
+    fresh(),
+    { type: 'DAY_PLAN', day: '2026-11-20', taskIds: ['t1'] },
+    { type: 'TASK_UPDATE', id: 't2', patch: { dueDate: '2026-11-21' } },
+    { type: 'TASK_UPDATE', id: 't3', patch: { dueDate: '2026-11-22' } },
+  );
+  assert.deepEqual(suggestedForDay(s, '2026-11-21'), ['t1', 't2']);
+  s = reducer(s, { type: 'DAY_PLAN', day: '2026-11-21', taskIds: ['t3'] });
+  assert.deepEqual(suggestedForDay(s, '2026-11-21'), ['t3']);
 });

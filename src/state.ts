@@ -66,7 +66,7 @@ export function createInitialState(): AppState {
     },
     meeting: null,
     dismissedEventIds: [],
-    ui: { hideCompleted: false, isCompact: false, collapsedGroups: [], projectFilter: null },
+    ui: { hideCompleted: false, isCompact: false, collapsedGroups: [], projectFilter: null, dayPlannedOn: null, todayOnly: false },
   };
 }
 
@@ -105,14 +105,38 @@ export function activeTask(state: AppState): Task | undefined {
   return state.tasks.find((t) => t.id === state.timer.activeTaskId);
 }
 
+/** Jour affiché par la vue « Ma journée », ou undefined si toutes les tâches sont affichées. */
+export function dayInView(state: AppState, now: number): string | undefined {
+  const today = localDateKey(now);
+  return state.ui.todayOnly && state.ui.dayPlannedOn === today ? today : undefined;
+}
+
 /**
- * Tâche non terminée qui suit la tâche active, dans l'ordre affiché (groupes réunis, projet filtré).
+ * Tâches cochées à l'ouverture de la planification : le choix déjà fait aujourd'hui, sinon les tâches
+ * prévues non terminées, celles arrivées à échéance et la tâche active.
+ */
+export function suggestedForDay(state: AppState, today: string): string[] {
+  const planned = state.ui.dayPlannedOn === today;
+  return state.tasks
+    .filter((t) => !t.archived && t.status !== TaskStatus.DONE)
+    .filter((t) =>
+      planned
+        ? t.plannedFor === today
+        : (t.plannedFor && t.plannedFor <= today) || (t.dueDate && t.dueDate <= today) || t.id === state.timer.activeTaskId,
+    )
+    .map((t) => t.id);
+}
+
+/**
+ * Tâche non terminée qui suit la tâche active, dans l'ordre affiché (groupes réunis, projet et journée filtrés).
  * Revient au début en fin de liste ; undefined s'il n'y a pas d'autre tâche à faire.
  */
-export function nextTask(state: AppState): Task | undefined {
+export function nextTask(state: AppState, now: number): Task | undefined {
+  const day = dayInView(state, now);
   const groups = new Map<string, Task[]>();
   for (const t of state.tasks) {
     if (t.archived || (state.ui.projectFilter && t.projectId !== state.ui.projectFilter)) continue;
+    if (day && t.plannedFor !== day) continue;
     const key = groupKey(t) ?? `task:${t.id}`;
     groups.set(key, [...(groups.get(key) ?? []), t]);
   }
@@ -176,6 +200,7 @@ function migrateTask(raw: Raw, projectIds: Set<string>): Task | null {
     templateName: raw.templateName || undefined,
     projectId: projectIds.has(raw.projectId) ? raw.projectId : undefined,
     dueDate: typeof raw.dueDate === 'string' && DAY_RE.test(raw.dueDate) ? raw.dueDate : undefined,
+    plannedFor: typeof raw.plannedFor === 'string' && DAY_RE.test(raw.plannedFor) ? raw.plannedFor : undefined,
     archived: raw.archived === true || undefined,
   };
   // Ancien format : « [User Story-4587] Dev » stocké dans le titre.
@@ -355,13 +380,15 @@ export function migrateState(raw: unknown): AppState {
       isCompact: ui.isCompact === true,
       collapsedGroups: Array.isArray(ui.collapsedGroups) ? ui.collapsedGroups.map(String) : [],
       projectFilter: projectIds.has(ui.projectFilter) ? ui.projectFilter : null,
+      dayPlannedOn: typeof ui.dayPlannedOn === 'string' && DAY_RE.test(ui.dayPlannedOn) ? ui.dayPlannedOn : null,
+      todayOnly: ui.todayOnly === true,
     },
   };
 }
 
 // --- Reducer ----------------------------------------------------------------
 
-type TaskPatch = Partial<Pick<Task, 'title' | 'estimated'>> & { projectId?: string | null; dueDate?: string | null };
+type TaskPatch = Partial<Pick<Task, 'title' | 'estimated'>> & { projectId?: string | null; dueDate?: string | null; plannedFor?: string | null };
 
 export type Action =
   | { type: 'LOAD'; state: AppState }
@@ -386,6 +413,7 @@ export type Action =
   | { type: 'TASK_TOGGLE_DONE'; id: string; now: number }
   | { type: 'TASK_SELECT'; id: string; now: number }
   | { type: 'TASK_NEXT'; now: number }
+  | { type: 'DAY_PLAN'; day: string; taskIds: string[] }
   | { type: 'TASK_MOVE'; fromId: string; toId: string }
   | { type: 'TASKS_ARCHIVE_DONE'; beforeDay: string }
   | { type: 'TASK_UNARCHIVE'; id: string }
@@ -626,6 +654,7 @@ export function reducer(state: AppState, action: Action): AppState {
         created_at: iso(action.now),
         projectId: state.projects.some((p) => p.id === action.projectId) ? action.projectId : undefined,
         dueDate: action.dueDate && DAY_RE.test(action.dueDate) ? action.dueDate : undefined,
+        plannedFor: dayInView(state, action.now), // sinon la tâche ajoutée serait invisible
       };
       return { ...state, tasks: [task, ...state.tasks] };
     }
@@ -647,12 +676,13 @@ export function reducer(state: AppState, action: Action): AppState {
         usId,
         templateName: template.name,
         projectId,
+        plannedFor: dayInView(state, action.now),
       }));
       return { ...state, tasks: [...newTasks, ...state.tasks] };
     }
 
     case 'TASK_UPDATE': {
-      const { title, estimated, projectId, dueDate } = action.patch;
+      const { title, estimated, projectId, dueDate, plannedFor } = action.patch;
       return updateTask(state, action.id, (t) => {
         const next = { ...t };
         if (title !== undefined && title.trim()) next.title = title.trim();
@@ -661,6 +691,7 @@ export function reducer(state: AppState, action: Action): AppState {
           next.projectId = projectId && state.projects.some((p) => p.id === projectId) ? projectId : undefined;
         }
         if (dueDate !== undefined) next.dueDate = dueDate && DAY_RE.test(dueDate) ? dueDate : undefined;
+        if (plannedFor !== undefined) next.plannedFor = plannedFor && DAY_RE.test(plannedFor) ? plannedFor : undefined;
         return next;
       });
     }
@@ -733,7 +764,7 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'TASK_NEXT': {
       // Termine la tâche active et sélectionne la suivante, sans interrompre un focus en cours.
       const task = activeTask(state);
-      const next = nextTask(state);
+      const next = nextTask(state, action.now);
       let s = state;
       if (task && task.status !== TaskStatus.DONE) s = reducer(s, { type: 'TASK_TOGGLE_DONE', id: task.id, now: action.now });
       if (!next) return s;
@@ -743,6 +774,18 @@ export function reducer(state: AppState, action: Action): AppState {
         s = { ...s, timer: { ...s.timer, endAt: state.timer.endAt } }; // même heure de fin, sans arrondi
       }
       return s;
+    }
+
+    case 'DAY_PLAN': {
+      // Les tâches terminées gardent leur jour : elles restent visibles dans la journée.
+      const chosen = new Set(action.taskIds);
+      return {
+        ...state,
+        tasks: state.tasks.map((t) =>
+          t.status === TaskStatus.DONE ? t : { ...t, plannedFor: chosen.has(t.id) ? action.day : undefined },
+        ),
+        ui: { ...state.ui, dayPlannedOn: action.day, todayOnly: true },
+      };
     }
 
     case 'TASK_MOVE': {
