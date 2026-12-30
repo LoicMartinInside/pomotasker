@@ -25,6 +25,7 @@ import {
   nextTask,
   OVERDUE_GRACE_MS,
   phaseSeconds,
+  planReminderDue,
   reducer,
   remainingSeconds,
   taskLabel,
@@ -160,6 +161,16 @@ export default function App() {
       dispatch({ type: 'START_PHASE_NOW', now: Date.now() });
     }
   }, [prompt, now]);
+
+  // --- Rappel de planification ---
+  const reminderDue = ready && planReminderDue(state, now);
+  useEffect(() => {
+    if (!reminderDue) return;
+    dispatch({ type: 'UI_UPDATE', patch: { planRemindedOn: localDateKey() } });
+    void native
+      .notify('Planifiez votre journée', "Ouvrez PomoTasker pour choisir vos tâches d'aujourd'hui.")
+      .catch(logError('Notification impossible'));
+  }, [reminderDue]);
 
   // --- Titre de la fenêtre et infobulle de la zone de notification ---
   const statusText =

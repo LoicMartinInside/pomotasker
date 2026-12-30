@@ -11,7 +11,7 @@ import {
   TimerMode,
   WorkSession,
 } from './types';
-import { localDateKey } from './utils/time';
+import { formatTimeHM, localDateKey } from './utils/time';
 
 /** Une session plus courte que ce seuil (en secondes) n'est pas enregistrée. */
 export const MIN_SESSION_SECONDS = 10;
@@ -37,6 +37,8 @@ export const DEFAULT_SETTINGS: Settings = {
   autoPip: false,
   closeToTray: true,
   globalShortcut: false,
+  planReminder: true,
+  planReminderTime: '09:00',
   calendar: { autoMeeting: true, onlyAccepted: true, requireAttendees: true },
 };
 
@@ -66,7 +68,7 @@ export function createInitialState(): AppState {
     },
     meeting: null,
     dismissedEventIds: [],
-    ui: { hideCompleted: false, isCompact: false, collapsedGroups: [], projectFilter: null, dayPlannedOn: null, todayOnly: false },
+    ui: { hideCompleted: false, isCompact: false, collapsedGroups: [], projectFilter: null, dayPlannedOn: null, planRemindedOn: null, todayOnly: false },
   };
 }
 
@@ -109,6 +111,18 @@ export function activeTask(state: AppState): Task | undefined {
 export function dayInView(state: AppState, now: number): string | undefined {
   const today = localDateKey(now);
   return state.ui.todayOnly && state.ui.dayPlannedOn === today ? today : undefined;
+}
+
+/** Vrai s'il faut envoyer le rappel : heure atteinte, journée non planifiée, au moins une tâche à faire. */
+export function planReminderDue(state: AppState, now: number): boolean {
+  const today = localDateKey(now);
+  return (
+    state.settings.planReminder &&
+    state.ui.planRemindedOn !== today &&
+    state.ui.dayPlannedOn !== today &&
+    formatTimeHM(iso(now)) >= state.settings.planReminderTime &&
+    state.tasks.some((t) => !t.archived && t.status !== TaskStatus.DONE)
+  );
 }
 
 /**
@@ -173,6 +187,7 @@ export function splitByDay(session: Pick<WorkSession, 'startTime' | 'endTime'>):
 
 const GROUP_TITLE_RE = /^\[(.+)-([^\]-]+)\]\s*(.+)$/;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const HEX_RE = /^#[0-9a-f]{6}$/i;
 
 type Raw = Record<string, any>;
@@ -312,6 +327,8 @@ export function migrateState(raw: unknown): AppState {
     autoPip: rs.autoPip === true,
     closeToTray: bool(rs.closeToTray, D.closeToTray),
     globalShortcut: rs.globalShortcut === true,
+    planReminder: bool(rs.planReminder, D.planReminder),
+    planReminderTime: TIME_RE.test(rs.planReminderTime) ? rs.planReminderTime : D.planReminderTime,
     calendar: {
       autoMeeting: bool(rc.autoMeeting, D.calendar.autoMeeting),
       onlyAccepted: bool(rc.onlyAccepted, D.calendar.onlyAccepted),
@@ -381,6 +398,7 @@ export function migrateState(raw: unknown): AppState {
       collapsedGroups: Array.isArray(ui.collapsedGroups) ? ui.collapsedGroups.map(String) : [],
       projectFilter: projectIds.has(ui.projectFilter) ? ui.projectFilter : null,
       dayPlannedOn: typeof ui.dayPlannedOn === 'string' && DAY_RE.test(ui.dayPlannedOn) ? ui.dayPlannedOn : null,
+      planRemindedOn: typeof ui.planRemindedOn === 'string' && DAY_RE.test(ui.planRemindedOn) ? ui.planRemindedOn : null,
       todayOnly: ui.todayOnly === true,
     },
   };
@@ -428,6 +446,7 @@ export type Action =
   | { type: 'SESSION_UPDATE'; session: WorkSession }
   | { type: 'SESSION_DELETE'; id: string }
   | { type: 'SETTINGS_UPDATE'; patch: Partial<Settings> }
+  | { type: 'PLAN_REMINDER_SET'; now: number; enabled?: boolean; time?: string }
   | { type: 'UI_UPDATE'; patch: Partial<AppState['ui']> }
   | { type: 'GROUP_TOGGLE'; key: string };
 
@@ -876,6 +895,14 @@ export function reducer(state: AppState, action: Action): AppState {
         timer = { ...timer, timeLeft: phaseSeconds(settings, timer.mode) };
       }
       return { ...state, settings, timer };
+    }
+
+    case 'PLAN_REMINDER_SET': {
+      const planReminder = action.enabled ?? state.settings.planReminder;
+      const planReminderTime = action.time && TIME_RE.test(action.time) ? action.time : state.settings.planReminderTime;
+      // Heure déjà passée : on commence demain, plutôt que de notifier pendant le réglage.
+      const planRemindedOn = formatTimeHM(iso(action.now)) >= planReminderTime ? localDateKey(action.now) : null;
+      return { ...state, settings: { ...state.settings, planReminder, planReminderTime }, ui: { ...state.ui, planRemindedOn } };
     }
 
     case 'UI_UPDATE':

@@ -38,6 +38,8 @@ La version de développement utilise le sous-dossier `dev`. La variable `POMOTAS
 
 Chaque jour, un bandeau propose de choisir les tâches du jour. Sont cochées d'avance : les tâches prévues un jour précédent et non terminées, celles arrivées à échéance et la tâche active. La vue « Ma journée » n'affiche ensuite que ces tâches, et le raccourci « tâche suivante » s'y limite.
 
+Si la journée n'est pas planifiée à 9 h, une notification le rappelle, une fois par jour. L'heure se change, et le rappel se désactive, dans Réglages > Application.
+
 ## Raccourcis clavier
 
 | Action | Dans la fenêtre | Partout (à activer dans Réglages > Application) |
@@ -56,7 +58,7 @@ Chaque jour, un bandeau propose de choisir les tâches du jour. Sont cochées d'
 - `src-tauri/src/commands.rs` : commandes appelées par l'interface.
 - `src-tauri/src/lib.rs` : cycle de vie, horloge native, fermeture. `tray.rs` : zone de notification.
 
-L'horloge native envoie un signal chaque seconde quand un minuteur tourne, car les minuteries JavaScript sont ralenties dans une fenêtre masquée.
+L'horloge native envoie un signal chaque seconde quand un minuteur tourne (toutes les 30 s sinon), car les minuteries JavaScript sont ralenties dans une fenêtre masquée.
 
 ## Non repris de la version web
 

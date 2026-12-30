@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { AppState, TaskStatus, TimerMode } from '../src/types.ts';
-import { dayInView, migrateState, nextTask, reducer, remainingSeconds, splitByDay, suggestedForDay, todayStats } from '../src/state.ts';
+import { dayInView, migrateState, nextTask, planReminderDue, reducer, remainingSeconds, splitByDay, suggestedForDay, todayStats } from '../src/state.ts';
 import { localDateKey } from '../src/utils/time.ts';
 
 // Données fictives au format v1 (ancienne version de l'application).
@@ -298,4 +298,31 @@ test('suggestions du jour : reports et échéances, puis uniquement le choix dé
   assert.deepEqual(suggestedForDay(s, '2026-11-21'), ['t1', 't2']);
   s = reducer(s, { type: 'DAY_PLAN', day: '2026-11-21', taskIds: ['t3'] });
   assert.deepEqual(suggestedForDay(s, '2026-11-21'), ['t3']);
+});
+
+test('rappel de planification : à partir de l’heure réglée, une fois par jour, si rien n’est planifié', () => {
+  const today = localDateKey(T0); // T0 = 9 h
+  const s = fresh();
+  assert.equal(s.settings.planReminderTime, '09:00');
+  assert.equal(planReminderDue(s, T0 - MIN), false);
+  assert.equal(planReminderDue(s, T0), true);
+  assert.equal(planReminderDue(s, T0 + 5 * 60 * MIN), true, 'application ouverte plus tard');
+  assert.equal(planReminderDue(reducer(s, { type: 'DAY_PLAN', day: today, taskIds: ['t1'] }), T0), false);
+  const reminded = reducer(s, { type: 'UI_UPDATE', patch: { planRemindedOn: today } });
+  assert.equal(planReminderDue(reminded, T0 + MIN), false);
+  assert.equal(planReminderDue(reminded, T0 + 24 * 60 * MIN), true);
+  assert.equal(planReminderDue({ ...s, tasks: [] }, T0), false);
+  assert.equal(planReminderDue(reducer(s, { type: 'PLAN_REMINDER_SET', enabled: false, now: T0 - MIN }), T0), false);
+});
+
+test('rappel de planification : changement d’heure', () => {
+  const reminded = reducer(fresh(), { type: 'UI_UPDATE', patch: { planRemindedOn: localDateKey(T0) } });
+  const later = reducer(reminded, { type: 'PLAN_REMINDER_SET', time: '09:30', now: T0 });
+  assert.equal(planReminderDue(later, T0 + 29 * MIN), false);
+  assert.equal(planReminderDue(later, T0 + 30 * MIN), true, 'une heure à venir relance le rappel du jour');
+  const earlier = reducer(fresh(), { type: 'PLAN_REMINDER_SET', time: '08:00', now: T0 });
+  assert.equal(planReminderDue(earlier, T0 + MIN), false, 'heure déjà passée : à partir de demain');
+  assert.equal(planReminderDue(earlier, T0 + 23 * 60 * MIN), true);
+  assert.equal(migrateState(JSON.parse(JSON.stringify(earlier))).settings.planReminderTime, '08:00');
+  assert.equal(migrateState({ ...fresh(), settings: { planReminderTime: '25:99' } }).settings.planReminderTime, '09:00');
 });

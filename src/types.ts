@@ -100,6 +100,10 @@ export interface Settings {
   closeToTray: boolean;
   /** Raccourcis système Ctrl+Alt+P, F, J et R (voir SHORTCUTS dans src-tauri/src/commands.rs). */
   globalShortcut: boolean;
+  /** Notification quotidienne tant que la journée n'est pas planifiée. */
+  planReminder: boolean;
+  /** Heure locale du rappel, HH:MM. */
+  planReminderTime: string;
   calendar: CalendarSettings;
 }
 
@@ -132,6 +136,8 @@ export interface UiState {
   projectFilter: string | null;
   /** Dernier jour planifié (AAAA-MM-JJ) : la planification est proposée quand il diffère d'aujourd'hui. */
   dayPlannedOn: string | null;
+  /** Dernier jour où le rappel de planification a été traité (AAAA-MM-JJ). */
+  planRemindedOn: string | null;
   /** N'affiche que les tâches choisies pour la journée (sans effet tant que le jour n'est pas planifié). */
   todayOnly: boolean;
 }

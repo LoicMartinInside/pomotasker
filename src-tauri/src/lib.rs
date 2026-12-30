@@ -120,10 +120,13 @@ fn data_dir(app: &AppHandle) -> tauri::Result<PathBuf> {
 /// Horloge native : les minuteries JavaScript sont ralenties quand la fenêtre est masquée.
 /// L'interface compare l'heure système à la fin prévue, donc une mise en veille est sans effet.
 fn start_clock(app: AppHandle) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(1));
-        if app.state::<Runtime>().clock_active.load(Ordering::Relaxed) {
-            let _ = app.emit_to("main", EVENT_TICK, ());
+    std::thread::spawn(move || {
+        for second in 1u64.. {
+            std::thread::sleep(Duration::from_secs(1));
+            // Au repos, un signal toutes les 30 s suffit au rappel de planification.
+            if app.state::<Runtime>().clock_active.load(Ordering::Relaxed) || second % 30 == 0 {
+                let _ = app.emit_to("main", EVENT_TICK, ());
+            }
         }
     });
 }

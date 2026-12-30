@@ -171,6 +171,28 @@ export function SettingsPanel({ settings, templates, projects, dispatch }: Props
       </Section>
 
       <Section title="Application">
+        <div className="flex flex-wrap items-center gap-3">
+          <Toggle
+            checked={settings.planReminder}
+            onChange={(v) => dispatch({ type: 'PLAN_REMINDER_SET', enabled: v, now: Date.now() })}
+          >
+            Me rappeler de planifier ma journée à
+          </Toggle>
+          {/* Enregistré en quittant le champ : les heures intermédiaires de la saisie sont ignorées. */}
+          <input
+            key={settings.planReminderTime}
+            type="time"
+            defaultValue={settings.planReminderTime}
+            disabled={!settings.planReminder}
+            onBlur={(e) => {
+              const time = e.target.value;
+              if (!time) e.target.value = settings.planReminderTime;
+              else if (time !== settings.planReminderTime) dispatch({ type: 'PLAN_REMINDER_SET', time, now: Date.now() });
+            }}
+            className="bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-1.5 text-sm focus:outline-none focus:border-emerald-500/50 disabled:opacity-40"
+            aria-label="Heure du rappel"
+          />
+        </div>
         <Toggle checked={settings.closeToTray} onChange={(v) => set({ closeToTray: v })}>
           Garder PomoTasker actif dans la zone de notification à la fermeture
         </Toggle>
